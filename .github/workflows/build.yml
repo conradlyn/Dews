@@ -103,7 +103,8 @@ jobs:
           $stage = "portable-stage"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "src-tauri/target/release/dews.exe" -Destination "$stage\Dews.exe"
-          $zip = "Dews_1.1.5_portable.zip"
+          $version = (Get-Content -Raw "src-tauri/tauri.conf.json" | ConvertFrom-Json).version
+          $zip = "Dews_${version}_portable.zip"
           Compress-Archive -Path "$stage\*" -DestinationPath $zip -Force
           Write-Host "Created $zip"
 
