@@ -160,17 +160,21 @@ html.is-scrolling::-webkit-scrollbar-thumb:hover { background: var(--scroll-thum
 
 /// Outline styling, emitted unless the outline is switched off.
 const TOC_CSS: &str = r#"
-/* Anchored headings keep clear of the top edge when jumped to. */
-h1, h2, h3, h4, h5, h6 { scroll-margin-top: 18px; }
+/* Anchored headings keep clear of the top edge when jumped to. When the
+   reading header is overlaid, the parent supplies its height so headings and
+   the floating outline both sit below the glass instead of behind it. */
+h1, h2, h3, h4, h5, h6 {
+  scroll-margin-top: calc(var(--dews-header-height, 0px) + 18px);
+}
 
 /* Floating outline built by the script below. */
 .dews-toc {
   position: fixed;
-  top: 12px;
+  top: calc(var(--dews-header-height, 0px) + 12px);
   right: 20px;
   z-index: 20;
   width: 208px;
-  max-height: calc(100vh - 24px);
+  max-height: calc(100vh - var(--dews-header-height, 0px) - 24px);
   display: flex;
   flex-direction: column;
   border: 1px solid var(--border);
@@ -219,7 +223,7 @@ h1, h2, h3, h4, h5, h6 { scroll-margin-top: 18px; }
   padding: 0 8px 8px;
   list-style: none;
   overflow-y: auto;
-  max-height: calc(100vh - 76px);
+  max-height: calc(100vh - var(--dews-header-height, 0px) - 76px);
   opacity: 1;
   scrollbar-width: thin;
   scrollbar-color: var(--scroll-thumb) transparent;
@@ -356,9 +360,10 @@ const TOC_JS: &str = r##"<script>
 
   var active = -1;
   function highlightCurrent() {
+    var headerOffset = parseFloat(root.style.getPropertyValue("--dews-header-height")) || 0;
     var current = 0;
     for (var i = 0; i < heads.length; i++) {
-      if (heads[i].getBoundingClientRect().top > 90) break;
+      if (heads[i].getBoundingClientRect().top > headerOffset + 90) break;
       current = i;
     }
     if (current === active) return;
@@ -748,6 +753,14 @@ mod tests {
         let out = with_toc(TocMode::Button);
         assert!(out.contains("setCollapsed(true);"));
         assert!(out.contains(".dews-toc"));
+    }
+
+    #[test]
+    fn outline_respects_overlaid_header_height() {
+        let out = with_toc(TocMode::Button);
+        assert!(out.contains("top: calc(var(--dews-header-height, 0px) + 12px)"));
+        assert!(out.contains("scroll-margin-top: calc(var(--dews-header-height, 0px) + 18px)"));
+        assert!(out.contains("headerOffset + 90"));
     }
 
     #[test]

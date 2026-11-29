@@ -24,8 +24,8 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; }
   --active: #ddf0ff;
   --active-fg: #075db3;
   /* Frosted-glass headers: translucent pane background + soft border. */
-  --glass-bg: rgba(251, 252, 253, 0.72);
-  --glass-reading-bg: rgba(255, 255, 255, 0.74);
+  --glass-bg: rgba(251, 252, 253, 0.60);
+  --glass-reading-bg: rgba(255, 255, 255, 0.62);
   --glass-border: rgba(216, 222, 228, 0.7);
   /* Neutral grey surfaces for the feed tree and list selection. */
   --feed-bg: #f2f3f5;
@@ -49,6 +49,8 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; }
   --accent: #0969da;
   --accent-fg: #ffffff;
   --danger: #cf222e;
+  /* Sampled from Dews' app icon; used only for icon glyphs on hover. */
+  --icon-hover: #f12222;
   --splitter-shadow: rgba(15, 23, 42, 0.10);
   display: flex;
   flex-direction: column;
@@ -71,8 +73,8 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; }
   --hover: #252d38;
   --active: #17395c;
   --active-fg: #9ad5ff;
-  --glass-bg: rgba(27, 33, 41, 0.72);
-  --glass-reading-bg: rgba(21, 25, 31, 0.74);
+  --glass-bg: rgba(27, 33, 41, 0.60);
+  --glass-reading-bg: rgba(21, 25, 31, 0.62);
   --glass-border: rgba(48, 54, 61, 0.75);
   --feed-bg: #171c22;
   --feed-hover: #242b34;
@@ -244,6 +246,11 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; }
 }
 .tool-btn.quiet:hover:not(:disabled) { background: var(--btn-bg-hover); }
 .tool-btn.icon-only { width: 30px; padding: 0; justify-content: center; }
+
+/* Inline line icons use currentColor for both strokes and filled dots. On
+   hover only the glyph turns the brand red; the button surface stays grey. */
+button svg { transition: color 0.16s ease; }
+button:hover:not(:disabled) svg { color: var(--icon-hover); }
 
 .search-box {
   height: 30px;

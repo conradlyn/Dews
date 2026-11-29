@@ -46,10 +46,12 @@ function ReadingPane({
         return;
       }
       const pad = () => {
-        // Header sits on top of the iframe; keep the original 26px inner gap
-        // below it so the first line is not flush against the header.
-        const h = Math.ceil(head.getBoundingClientRect().height) + 26;
-        doc.body!.style.paddingTop = `${h}px`;
+        // Header sits on top of the iframe. Reserve its height for the first
+        // line and expose it to the article document so the TOC pill moves
+        // below the glass instead of hiding underneath it.
+        const headerHeight = Math.ceil(head.getBoundingClientRect().height);
+        doc.documentElement.style.setProperty("--dews-header-height", `${headerHeight}px`);
+        doc.body!.style.paddingTop = `${headerHeight + 26}px`;
       };
       pad();
       const ro = new ResizeObserver(pad);
