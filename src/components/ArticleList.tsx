@@ -85,9 +85,12 @@ function ArticleList({
   // Incrementally reveal rows as the user nears the bottom. Rendering all
   // 7000+ rows at once creates tens of thousands of DOM nodes and freezes the
   // WebView on launch; this keeps the initial mount bounded.
+  const [scrolled, setScrolled] = useState(false);
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
+    // Frost the sticky header only while actually scrolled down.
+    setScrolled(el.scrollTop > 1);
     if (el.scrollTop + el.clientHeight >= el.scrollHeight - 600) {
       setLimit((prev) => Math.min(prev + PAGE_SIZE, articles.length));
     }
@@ -103,41 +106,41 @@ function ArticleList({
         fontSize: settings.article_font_size,
       }}
     >
-      <div className="pane-head">
-        <div className="pane-title">
-          <span title={scopeLabel}>{scopeLabel}</span>
-          <small>{articles.length} 篇</small>
-        </div>
-        <div className="pane-actions">
-          <div className="segmented">
-            {([
-              ["all", "全部", "all"],
-              ["unread", "未读", "unread"],
-              ["read", "已读", "read"],
-            ] as const).map(([value, label, icon]) => (
-              <button
-                key={value}
-                className={`filter-chip${settings.filter === value ? " on" : ""}`}
-                onClick={() => onFilter(value)}
-                title={label}
-              >
-                <Icon name={icon} />
-                <span>{label}</span>
-              </button>
-            ))}
-          </div>
-          <button
-            className="filter-chip mark-all-read"
-            onClick={onMarkAllRead}
-            disabled={!hasUnread}
-            title="将当前列表中的文章全部标为已读"
-          >
-            <Icon name="check-all" />
-            <span>全部已读</span>
-          </button>
-        </div>
-      </div>
       <div className="scroll" ref={scrollRef} onScroll={onScroll}>
+        <div className={`pane-head${scrolled ? " frosted" : ""}`}>
+          <div className="pane-title">
+            <span title={scopeLabel}>{scopeLabel}</span>
+            <small>{articles.length} 篇</small>
+          </div>
+          <div className="pane-actions">
+            <div className="segmented">
+              {([
+                ["all", "全部", "all"],
+                ["unread", "未读", "unread"],
+                ["read", "已读", "read"],
+              ] as const).map(([value, label, icon]) => (
+                <button
+                  key={value}
+                  className={`filter-chip${settings.filter === value ? " on" : ""}`}
+                  onClick={() => onFilter(value)}
+                  title={label}
+                >
+                  <Icon name={icon} />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+            <button
+              className="filter-chip mark-all-read"
+              onClick={onMarkAllRead}
+              disabled={!hasUnread}
+              title="将当前列表中的文章全部标为已读"
+            >
+              <Icon name="check-all" />
+              <span>全部已读</span>
+            </button>
+          </div>
+        </div>
         {visible.map((article) => {
           const feed = feedById.get(article.feed_id);
           const thumbUrl = secureThumbUrl(article.thumbnail_url);
