@@ -370,6 +370,94 @@ const TOC_JS: &str = r##"<script>
 })();
 </script>"##;
 
+/// Normalize every `<img>` for the reading pane at render time — a pure
+/// string transform with no network I/O, so opening an article is instant.
+/// Borrowed from Reeder's `readerImages` + ReadYou's image handling:
+///  1. Promote lazy-loading attributes (data-src / data-lazy-src / data-original)
+///     to a real `src`, so images that never scrolled into view still load.
+///  2. Upgrade `http://` and protocol-relative `//` to `https://` so WKWebView
+///     App Transport Security does not silently block them.
+///  3. Drop `srcset` so the WebView cannot pick an insecure/small candidate.
+///  4. Remove 1x1 tracking placeholders that would otherwise show as broken.
+fn img_tag_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?is)<img\b[^>]*>").unwrap())
+}
+
+fn img_attr_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r#"(?i)\b(src|data-src|data-lazy-src|data-original|srcset|data-srcset)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#).unwrap()
+    })
+}
+
+fn whitespace_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\s+").unwrap())
+}
+
+fn upgrade_scheme(value: &str) -> String {
+    let v = value.trim();
+    if v.starts_with("//") {
+        format!("https:{v}")
+    } else if v.to_ascii_lowercase().starts_with("http://") {
+        format!("https://{}", &v[7..])
+    } else {
+        v.to_string()
+    }
+}
+
+fn normalize_img_tag(tag: &str) -> String {
+    // Collect attribute values in priority order, like Reeder does.
+    let mut attrs: Vec<(String, String)> = Vec::new();
+    for caps in img_attr_re().captures_iter(tag) {
+        let name = caps.get(1).map(|m| m.as_str()).unwrap_or("").to_ascii_lowercase();
+        let value = caps
+            .get(2)
+            .or_else(|| caps.get(3))
+            .or_else(|| caps.get(4))
+            .map(|m| m.as_str())
+            .unwrap_or("");
+        attrs.push((name, value.to_string()));
+    }
+    let get = |names: &[&str]| -> Option<String> {
+        names
+            .iter()
+            .find_map(|n| attrs.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone()))
+            .filter(|v| !v.trim().is_empty())
+    };
+    let src = get(&["data-src", "data-lazy-src", "data-original", "src"]);
+
+    // Rebuild the tag without any src/srcset/lazy attributes, then add back a
+    // single clean, upgraded `src`. Regex replacement is case-insensitive.
+    let mut out = img_attr_re()
+        .replace_all(tag, "")
+        .into_owned();
+    // Collapse whitespace introduced by removed attributes.
+    out = whitespace_re().replace_all(&out, " ").into_owned();
+    out = out.replace(" <img", "<img").replace("/ >", "/>");
+
+    match src {
+        Some(url) => {
+            let upgraded = upgrade_scheme(&url);
+            // Drop 1x1 tracking GIFs entirely (Reeder behaviour).
+            if upgraded.starts_with("data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP") {
+                return String::new();
+            }
+            let insert_at = out.rfind('/').filter(|i| out[*i..].starts_with("/>")).unwrap_or(out.len() - 1);
+            out.insert_str(insert_at, &format!(" src=\"{}\"", upgraded.replace('"', "&quot;")));
+            out
+        }
+        None => out,
+    }
+}
+
+fn normalize_image_urls(html: &str) -> String {
+    img_tag_re()
+        .replace_all(html, |caps: &regex::Captures| normalize_img_tag(caps.get(0).unwrap().as_str()))
+        .into_owned()
+}
+
 pub fn render(html: Option<&str>, base_url: Option<&str>, dark: bool, font_size: i32, font_family: Option<&str>, style: ReadingStyle) -> String {
     let mut body = clean(html);
     if body.trim().is_empty() {
@@ -378,6 +466,7 @@ pub fn render(html: Option<&str>, base_url: Option<&str>, dark: bool, font_size:
     body = anchor_re()
         .replace_all(&body, "<a target=\"_blank\" rel=\"noopener noreferrer\" ")
         .to_string();
+    body = normalize_image_urls(&body);
 
     let base_tag = match base_url {
         Some(b) if !b.trim().is_empty() => format!("<base href=\"{}\">", html_encode(b)),
@@ -515,6 +604,45 @@ mod tests {
 <a href="javascript:alert(2)">恶意链接</a>
 <a href="/relative">正常链接</a></article><footer>页脚</footer></body></html>
 "#;
+
+    #[test]
+    fn upgrades_insecure_and_protocol_relative_images() {
+        let html = r#"<article>
+<img src="http://images.infzm.com/a.jpg">
+<img src="//images.infzm.com/b.jpg">
+<img src="https://images.infzm.com/c.jpg">
+<img data-src='http://cdn.example.com/d.png' srcset="http://cdn.example.com/sm.png 1x, http://cdn.example.com/lg.png 2x">
+</article>"#;
+        let out = render(Some(html), Some("http://www.infzm.com/contents/1"), false, 18, None, ReadingStyle::default());
+        assert!(out.contains("src=\"https://images.infzm.com/a.jpg\""));
+        assert!(out.contains("src=\"https://images.infzm.com/b.jpg\""));
+        assert!(out.contains("src=\"https://images.infzm.com/c.jpg\""));
+        // data-src lazy-load attribute is promoted to a real src so it loads.
+        assert!(out.contains("src=\"https://cdn.example.com/d.png\""));
+        assert!(!out.contains("data-src"));
+        // srcset must be gone so the WebView cannot pick an insecure candidate.
+        assert!(!out.contains("srcset"));
+        // no insecure image URL remains
+        assert!(!out.contains("src=\"http://"));
+        assert!(!out.contains("src=\"//"));
+    }
+
+    #[test]
+    fn promotes_lazy_images_and_drops_tracking_pixel() {
+        let html = r#"<article>
+<img class="lazy" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-src="http://cdn.example.com/real.jpg" alt="x">
+<img data-lazy-src="//cdn.example.com/lazy.png" alt="y">
+<img src="https://cdn.example.com/plain.jpg" alt="z">
+</article>"#;
+        let out = render(Some(html), None, false, 18, None, ReadingStyle::default());
+        assert!(out.contains("src=\"https://cdn.example.com/real.jpg\""));
+        assert!(out.contains("src=\"https://cdn.example.com/lazy.png\""));
+        assert!(out.contains("src=\"https://cdn.example.com/plain.jpg\""));
+        assert!(!out.contains("data-src"));
+        assert!(!out.contains("data-lazy-src"));
+        // the 1x1 placeholder GIF is removed entirely
+        assert!(!out.contains("R0lGODlhAQABAIAAAAAAAP"));
+    }
 
     #[test]
     fn injects_css_and_strips_active_content() {

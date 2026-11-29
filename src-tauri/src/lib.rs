@@ -29,6 +29,7 @@ pub fn run() {
             commands::restart_app,
             commands::search_articles,
             commands::get_article_html,
+            commands::fetch_image_data,
             commands::fetch_full_text,
             commands::mark_article,
             commands::mark_articles_read,

@@ -140,6 +140,15 @@ fn sniff_mime(bytes: &[u8], url: &str, header: Option<&str>) -> Option<String> {
     Some(guessed.to_string())
 }
 
+pub async fn download_image_data_url(
+    client: &reqwest::Client,
+    url: &str,
+    referer: &str,
+    budget: &AtomicUsize,
+) -> Option<String> {
+    download_data_url(client, url, referer, budget).await
+}
+
 async fn download_data_url(
     client: &reqwest::Client,
     url: &str,
@@ -218,9 +227,13 @@ pub async fn embed_images(client: &reqwest::Client, page_url: &str, html: &str) 
         });
     }
     let mut replacements: HashMap<usize, String> = HashMap::new();
-    while let Some(Ok((idx, Some(data_url)))) = jobs.join_next().await {
-        if let Some(tag) = tags.get(idx) {
-            replacements.insert(idx, rewrite_tag(&tag.1, &data_url));
+    // Drain every job: a failed/panicked download must not abort the loop and
+    // leave the remaining successfully downloaded images un-inlined.
+    while let Some(result) = jobs.join_next().await {
+        if let Ok((idx, Some(data_url))) = result {
+            if let Some(tag) = tags.get(idx) {
+                replacements.insert(idx, rewrite_tag(&tag.1, &data_url));
+            }
         }
     }
     let mut out = html.to_string();

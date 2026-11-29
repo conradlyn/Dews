@@ -30,6 +30,9 @@ export const api = {
   searchArticles: (query: string) => invoke<string[]>("search_articles", { query }),
   getArticleHtml: (id: string, settings?: AppSettings) =>
     invoke<string>("get_article_html", { id, settingsOverride: settings ?? null }),
+  /** Download a single hotlink-protected image on demand (no render delay). */
+  fetchImageData: (url: string, referer?: string) =>
+    invoke<string>("fetch_image_data", { url, referer: referer ?? null }),
   fetchFullText: (id: string, settings?: AppSettings) =>
     invoke<string>("fetch_full_text", { id, settingsOverride: settings ?? null }),
   markArticle: (id: string, read?: boolean, starred?: boolean) =>

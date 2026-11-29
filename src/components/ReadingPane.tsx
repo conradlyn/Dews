@@ -87,12 +87,16 @@ function ReadingPane({
           </div>
         </div>
       </div>
-      <iframe
-        key={article?.id ?? "empty"}
-        className="reading-frame"
-        title="文章正文"
-        srcDoc={html}
-      />
+      {html ? (
+        <iframe
+          key={article?.id ?? "empty"}
+          className="reading-frame"
+          title="文章正文"
+          srcDoc={html}
+        />
+      ) : (
+        <div className="reading-loading">正在加载正文…</div>
+      )}
     </section>
   );
 }

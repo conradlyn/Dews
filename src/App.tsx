@@ -415,24 +415,29 @@ export default function App() {
           : "";
 
   // Render the article in an isolated iframe with Rust-injected reading CSS.
+  // A request id guards against a slow earlier response overwriting the newly
+  // selected article; the pane is cleared immediately so no stale body shows.
+  const htmlRequestId = useRef(0);
   useEffect(() => {
+    const requestId = ++htmlRequestId.current;
     if (!selectedId) {
       setHtml("");
       return;
     }
-    let cancelled = false;
+    setHtml("");
     void api
       .getArticleHtml(selectedId, data?.settings)
       .then((page) => {
-        if (!cancelled) setHtml(page);
+        if (requestId === htmlRequestId.current) setHtml(page);
       })
       .catch((e) => {
-        if (cancelled) return;
+        if (requestId !== htmlRequestId.current) return;
         setHtml("");
         notify(String(e), true);
       });
     return () => {
-      cancelled = true;
+      // Invalidate on cleanup so an in-flight render can never win a race.
+      htmlRequestId.current += 1;
     };
   }, [
     selectedId,
@@ -446,14 +451,36 @@ export default function App() {
     notify,
   ]);
 
-  // Links inside the article are forwarded to the OS browser by Rust.
+  // Messages from the reading iframe: external links open in the OS browser;
+  // failed images are retried through Rust (browser UA + Referer) and pushed
+  // back as data URLs so hotlink-protected pictures still show — without ever
+  // delaying the initial render.
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
-      const payload = event.data as { __readyou_open?: unknown } | null;
-      if (payload && typeof payload.__readyou_open === "string") {
+      const payload = event.data as {
+        __readyou_open?: unknown;
+        __dews_img_fail?: unknown;
+        referer?: unknown;
+      } | null;
+      if (!payload) return;
+      if (typeof payload.__readyou_open === "string") {
         void api
           .openExternal(payload.__readyou_open)
           .catch((e) => notify(String(e), true));
+        return;
+      }
+      if (typeof payload.__dews_img_fail === "string") {
+        const url = payload.__dews_img_fail;
+        const referer = typeof payload.referer === "string" ? payload.referer : undefined;
+        const frame = event.source as Window | null;
+        void api
+          .fetchImageData(url, referer)
+          .then((dataUrl) => {
+            frame?.postMessage({ __dews_img_fixed: true, url, dataUrl }, "*");
+          })
+          .catch(() => {
+            // Leave the original src in place if the retry fails.
+          });
       }
     };
     window.addEventListener("message", onMessage);
@@ -567,7 +594,20 @@ export default function App() {
     // Opening an article is the reader acknowledging the new arrivals, so the
     // taskbar star goes away here rather than when everything is read.
     clearAlert(activeAccountId);
-    if (id === selectedId || !data) return;
+    if (!data) return;
+    // Re-clicking the current article must re-render: it is the only recovery
+    // path if a previous render raced and was discarded.
+    if (id === selectedId) {
+      setHtml("");
+      const requestId = ++htmlRequestId.current;
+      void api
+        .getArticleHtml(id, data.settings)
+        .then((page) => {
+          if (requestId === htmlRequestId.current) setHtml(page);
+        })
+        .catch((e) => notify(String(e), true));
+      return;
+    }
     const previous = selectedId ? articleById.get(selectedId) : undefined;
     const next = articleById.get(id);
     const markPrevious =

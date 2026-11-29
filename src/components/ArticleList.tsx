@@ -17,6 +17,16 @@ interface Props {
 const THUMB_PX: Record<number, number> = { 1: 48, 2: 72, 3: 104 };
 const PAGE_SIZE = 150;
 
+// WKWebView's App Transport Security blocks plain HTTP and protocol-relative
+// images. Upgrade them to HTTPS so list thumbnails load directly; https
+// sources stay untouched.
+function secureThumbUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  if (url.startsWith("//")) return `https:${url}`;
+  if (/^http:\/\//i.test(url)) return `https://${url.slice(7)}`;
+  return url;
+}
+
 // toLocaleString on every row is surprisingly costly with 5000 articles.
 const dateCache = new Map<number, string>();
 function shortDate(seconds: number): string {
@@ -51,6 +61,7 @@ function ArticleList({
   const hasUnread = useMemo(() => articles.some((a) => !a.is_read), [articles]);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [limit, setLimit] = useState(PAGE_SIZE);
+  const [failedThumbs, setFailedThumbs] = useState<Set<string>>(() => new Set());
 
   // Reset the rendered window whenever the visible article set changes, so a
   // new scope/filter starts fast instead of inheriting a huge previous limit.
@@ -129,7 +140,8 @@ function ArticleList({
       <div className="scroll" ref={scrollRef} onScroll={onScroll}>
         {visible.map((article) => {
           const feed = feedById.get(article.feed_id);
-          const showThumb = thumbPx > 0 && !!article.thumbnail_url;
+          const thumbUrl = secureThumbUrl(article.thumbnail_url);
+          const showThumb = thumbPx > 0 && !!thumbUrl && !failedThumbs.has(article.id);
           // In large mode the image sits above the text instead of beside it.
           const largeThumb = settings.thumbnail_size >= 3 && showThumb;
           return (
@@ -138,17 +150,22 @@ function ArticleList({
               className={`article-row${article.is_read ? " read" : ""}${selectedId === article.id ? " selected" : ""}${largeThumb ? " thumb-large" : ""}`}
               onClick={() => onSelect(article.id)}
             >
-              {showThumb && (
+              {showThumb ? (
                 <img
                   className="thumb"
-                  src={article.thumbnail_url ?? ""}
+                  src={thumbUrl ?? ""}
                   alt=""
                   width={thumbPx}
                   height={thumbPx}
                   style={largeThumb ? undefined : { width: thumbPx, height: thumbPx }}
                   loading="lazy"
+                  onError={() =>
+                    setFailedThumbs((prev) => new Set(prev).add(article.id))
+                  }
                 />
-              )}
+              ) : thumbPx > 0 ? (
+                <span className="thumb thumb-fallback" aria-hidden="true">📰</span>
+              ) : null}
               <div className="body">
                 <div
                   className="title"

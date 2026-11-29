@@ -161,7 +161,7 @@ pub struct AccountInput {
     pub is_active: bool,
 }
 
-const EXTERNAL_LINK_SCRIPT: &str = r#"<script>
+const EXTERNAL_LINK_SCRIPT: &str = r##"<script>
 document.addEventListener('click', function (e) {
   var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
   if (!a) return;
@@ -170,7 +170,45 @@ document.addEventListener('click', function (e) {
   e.preventDefault();
   window.parent.postMessage({ __readyou_open: href }, '*');
 });
-</script>"#;
+</script>
+<script>
+// Report images that fail to load so the host can retry them through Rust
+// (browser UA + Referer) and push a data URL back. This covers hotlink-
+// protected images without ever blocking the initial render.
+(function () {
+  var reported = Object.create(null);
+  function report(img) {
+    var src = img.getAttribute('src') || img.getAttribute('data-src') || '';
+    if (!src || reported[src] || /^data:/i.test(src)) return;
+    if (!/^https?:\/\//i.test(src) && src.indexOf('//') !== 0) return;
+    reported[src] = true;
+    var ref = document.baseURI || location.href || '';
+    window.parent.postMessage({ __dews_img_fail: src, referer: ref }, '*');
+  }
+  document.addEventListener('error', function (e) {
+    var t = e.target;
+    if (t && t.tagName === 'IMG') report(t);
+  }, true);
+  window.addEventListener('load', function () {
+    Array.prototype.forEach.call(document.querySelectorAll('img'), function (img) {
+      if (img.complete && img.naturalWidth === 0) report(img);
+    });
+  });
+  window.addEventListener('message', function (e) {
+    var d = e.data;
+    if (!d || !d.__dews_img_fixed) return;
+    var url = d.url, dataUrl = d.dataUrl;
+    Array.prototype.forEach.call(document.querySelectorAll('img'), function (img) {
+      var src = img.getAttribute('src') || img.getAttribute('data-src') || '';
+      if (src === url) {
+        img.removeAttribute('srcset');
+        img.removeAttribute('data-src');
+        img.src = dataUrl;
+      }
+    });
+  });
+})();
+</script>"##;
 
 // ---------------------------------------------------------------------------
 // Bootstrap / settings / fonts
@@ -299,64 +337,35 @@ pub fn is_portable() -> bool {
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-pub async fn get_article_html(
+pub fn get_article_html(
     id: String,
     settings_override: Option<AppSettings>,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    // Snapshot under the lock, then release it before any network I/O.
-    let (source_owned, base_owned, settings) = {
-        let data = state.lock()?;
-        let article = data
-            .articles
-            .iter()
-            .find(|a| a.id == id)
-            .ok_or_else(|| "找不到这篇文章".to_string())?;
-        let source = article
-            .content_html
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| article.summary_html.as_deref().filter(|s| !s.trim().is_empty()))
-            .unwrap_or("")
-            .to_string();
-        let base = article
-            .link
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("")
-            .to_string();
-        // Clone the settings so typography changes take effect immediately,
-        // even before the debounced save reaches the backend.
-        let settings = settings_override.clone().unwrap_or_else(|| data.settings.clone());
-        (source, base, settings)
-    };
-
-    // Many feeds ship protocol-relative (`//host/img`) or plain `http://`
-    // image URLs. Inside the srcDoc iframe those resolve to http and are
-    // silently blocked by macOS App Transport Security, so other readers show
-    // the pictures while Dews does not. Download them with a browser-like
-    // Referer and inline as data URLs — this also defeats hotlink checks.
-    let body = if source_owned.trim().is_empty() {
-        source_owned
-    } else {
-        let page_url = if base_owned.trim().is_empty() {
-            "https://localhost/"
-        } else {
-            base_owned.as_str()
-        };
-        let image_client = reqwest::Client::builder()
-            .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36")
-            .timeout(std::time::Duration::from_secs(12))
-            .gzip(true)
-            .deflate(true)
-            .build()
-            .map_err(|e| format!("创建图片下载客户端失败：{e}"))?;
-        images::embed_images(&image_client, page_url, &source_owned).await
-    };
+    // Pure, synchronous render: no network I/O. Image URLs are upgraded to
+    // HTTPS inside `render` (see normalize_image_urls), so the WebView loads
+    // them directly and the pane never waits on a download. Hotlink-blocked
+    // images are repaired asynchronously by `fix_article_images` after the
+    // pane is already visible.
+    let data = state.lock()?;
+    let article = data
+        .articles
+        .iter()
+        .find(|a| a.id == id)
+        .ok_or_else(|| "找不到这篇文章".to_string())?;
+    let source = article
+        .content_html
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| article.summary_html.as_deref().filter(|s| !s.trim().is_empty()));
+    let base = article.link.as_deref().filter(|s| !s.trim().is_empty());
+    // Prefer the caller's live settings so typography changes take effect
+    // immediately, even before the debounced save reaches the backend.
+    let settings = settings_override.as_ref().unwrap_or(&data.settings);
 
     let mut page = article_html::render(
-        Some(&body),
-        Some(&base_owned),
+        source,
+        base,
         settings.dark_theme,
         settings.font_size,
         Some(&settings.reading_font_family),
@@ -373,6 +382,75 @@ pub async fn get_article_html(
         page.push_str(EXTERNAL_LINK_SCRIPT);
     }
     Ok(page)
+}
+
+/// Process-wide cache of on-demand image fixes (image URL -> data URL).
+/// Mirrors ReadYou's ReaderCacheHelper: once an image has been fetched with a
+/// proper Referer, re-opening the article is instant and makes no network call.
+fn image_fix_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn browser_image_client() -> Result<reqwest::Client, String> {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    if let Some(c) = CLIENT.get() {
+        return Ok(c.clone());
+    }
+    let client = reqwest::Client::builder()
+        .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36")
+        .timeout(std::time::Duration::from_secs(12))
+        .gzip(true)
+        .deflate(true)
+        .build()
+        .map_err(|e| format!("创建图片下载客户端失败：{e}"))?;
+    let _ = CLIENT.set(client.clone());
+    Ok(client)
+}
+
+/// Download a single article image with a browser User-Agent and the article
+/// page as Referer, returning a `data:` URL. Called on demand when the WebView
+/// reports an image failed to load (hotlink protection / ATS). Kept separate
+/// from rendering so opening an article is always instant.
+#[tauri::command]
+pub async fn fetch_image_data(url: String, referer: Option<String>) -> Result<String, String> {
+    let lowered = url.to_ascii_lowercase();
+    let normalized = if lowered.starts_with("//") {
+        format!("https:{url}")
+    } else if lowered.starts_with("http://") {
+        format!("https://{}", &url[7..])
+    } else {
+        url.clone()
+    };
+    if !(normalized.to_ascii_lowercase().starts_with("https://")
+        || normalized.to_ascii_lowercase().starts_with("http://"))
+    {
+        return Err("不支持的图片地址".to_string());
+    }
+    // Cache hit: no network, no wait.
+    if let Ok(cache) = image_fix_cache().lock() {
+        if let Some(data_url) = cache.get(&normalized) {
+            return Ok(data_url.clone());
+        }
+    }
+    let client = browser_image_client()?;
+    let ref_header = referer
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "https://localhost/".to_string());
+    let budget = std::sync::atomic::AtomicUsize::new(0);
+    let data_url = images::download_image_data_url(&client, &normalized, &ref_header, &budget)
+        .await
+        .ok_or_else(|| "图片下载失败".to_string())?;
+    if let Ok(mut cache) = image_fix_cache().lock() {
+        // Bound memory: drop the whole cache past ~256 entries rather than
+        // keeping unbounded data URLs for the lifetime of the process.
+        if cache.len() >= 256 {
+            cache.clear();
+        }
+        cache.insert(normalized, data_url.clone());
+    }
+    Ok(data_url)
 }
 
 /// Fetch the original web page for an article and extract its full text.
