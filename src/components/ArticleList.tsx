@@ -163,8 +163,6 @@ function ArticleList({
                     setFailedThumbs((prev) => new Set(prev).add(article.id))
                   }
                 />
-              ) : thumbPx > 0 ? (
-                <span className="thumb thumb-fallback" aria-hidden="true">📰</span>
               ) : null}
               <div className="body">
                 <div

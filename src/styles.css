@@ -644,13 +644,6 @@ body.splitter-idle .splitter { cursor: default !important; }
   background: var(--border-soft);
   border: 1px solid var(--border-soft);
 }
-.article-row .thumb-fallback {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 18px;
-  line-height: 1;
-}
 /* The list star is a glyph toggle, not a button: no fill or border. */
 .article-row .star {
   border: 0;
