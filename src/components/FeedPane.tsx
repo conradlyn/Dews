@@ -1,4 +1,5 @@
 import { memo, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { api } from "../api";
 import {
   faviconUrl as buildFaviconUrl,
@@ -18,6 +19,8 @@ interface Props {
   scope: Scope;
   onScope: (scope: Scope) => void;
   onRemoveFeed: (id: string) => void;
+  menuSlot?: ReactNode;
+  syncSlot?: ReactNode;
 }
 
 function sameScope(a: Scope, b: Scope): boolean {
@@ -26,7 +29,17 @@ function sameScope(a: Scope, b: Scope): boolean {
   return true;
 }
 
-function FeedPane({ feeds, groups, articles, settings, scope, onScope, onRemoveFeed }: Props) {
+function FeedPane({
+  feeds,
+  groups,
+  articles,
+  settings,
+  scope,
+  onScope,
+  onRemoveFeed,
+  menuSlot,
+  syncSlot,
+}: Props) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [failedIcons, setFailedIcons] = useState<Set<string>>(new Set());
   const [resolvedIcons, setResolvedIcons] = useState<Record<string, string>>({});
@@ -142,7 +155,9 @@ function FeedPane({ feeds, groups, articles, settings, scope, onScope, onRemoveF
         fontSize: settings.feed_font_size,
       }}
     >
+      {syncSlot && <div className="feed-sync-float">{syncSlot}</div>}
       <div className="scroll">
+        {menuSlot && <div className="feed-menu-slot">{menuSlot}</div>}
         <div
           className={`feed-row${sameScope(scope, { type: "all" }) ? " selected" : ""}`}
           onClick={() => onScope({ type: "all" })}

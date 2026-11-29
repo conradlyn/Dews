@@ -5,13 +5,13 @@ import { listen } from "@tauri-apps/api/event";
 import { check as checkForUpdate } from "@tauri-apps/plugin-updater";
 import type { Update } from "@tauri-apps/plugin-updater";
 import { api } from "./api";
-import rssIcon from "./assets/rss.png";
+import AppMenu from "./components/AppMenu";
 import ArticleList from "./components/ArticleList";
 import ArticleListHeader from "./components/ArticleListHeader";
 import Icon from "./components/icons";
 import FeedPane from "./components/FeedPane";
-import ReadingHeader from "./components/ReadingHeader";
 import ReadingPane from "./components/ReadingPane";
+import SearchDialog from "./components/SearchDialog";
 import SettingsDialog from "./components/SettingsDialog";
 import type {
   AccountKind,
@@ -74,7 +74,7 @@ export default function App() {
   const [confirmFeedId, setConfirmFeedId] = useState<string | null>(null);
   const [version, setVersion] = useState("");
   const [update, setUpdate] = useState<UpdateState>({ status: "idle" });
-  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [listScrolled, setListScrolled] = useState(false);
   const [readingScrolled, setReadingScrolled] = useState(false);
   // The plugin's Update handle owns a Rust-side resource, so it cannot live in
@@ -730,7 +730,6 @@ export default function App() {
    */
   const switchToAccount = useCallback(
     async (id: number) => {
-      setAccountMenuOpen(false);
       if (id === activeAccountId) return;
       try {
         const accounts = await api.switchAccount(id);
@@ -747,17 +746,6 @@ export default function App() {
     },
     [activeAccountId, notify],
   );
-
-  // Close the account menu when the reader clicks anywhere else.
-  useEffect(() => {
-    if (!accountMenuOpen) return;
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (!target?.closest(".account-switcher")) setAccountMenuOpen(false);
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [accountMenuOpen]);
 
   const runSync = useCallback(
     async (showToast = true, accountId?: number) => {
@@ -987,98 +975,6 @@ export default function App() {
 
   return (
     <div className={shellClass} style={workspaceStyle}>
-      <header className="toolbar">
-        <div className="toolbar-segment toolbar-left">
-          <div className="brand">
-            <img className="brand-mark" src={rssIcon} alt="" />
-          </div>
-          <div className="account-switcher">
-            <button
-              className="account-chip"
-              onClick={() => setAccountMenuOpen((open) => !open)}
-              title="切换账户"
-              aria-haspopup="menu"
-              aria-expanded={accountMenuOpen}
-            >
-              <Icon name="account" size={13} />
-              <span className="account-name">{activeAccount?.name || "本地账户"}</span>
-              <span className="account-caret" aria-hidden="true">
-                ▾
-              </span>
-            </button>
-            {accountMenuOpen && (
-              <div className="account-menu" role="menu">
-                {data.accounts.map((account) => {
-                  const count = unreadByAccount.get(account.id) ?? 0;
-                  return (
-                    <button
-                      key={account.id}
-                      role="menuitemradio"
-                      aria-checked={account.is_active}
-                      className={`account-item${account.is_active ? " active" : ""}`}
-                      onClick={() => void switchToAccount(account.id)}
-                    >
-                      <span className="account-dot" aria-hidden="true" />
-                      <span className="account-item-name">{account.name}</span>
-                      <span className="account-kind">
-                        {accountKindLabel(account.kind)}
-                      </span>
-                      {count > 0 && <span className="account-count">{count}</span>}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-          <button
-            className={`tool-btn quiet${compactButtons ? " icon-only" : ""}${update.status === "available" ? " has-update" : ""}`}
-            onClick={() => setDialog("settings")}
-            title={
-              update.status === "available"
-                ? `设置（可更新到 v${update.version}）`
-                : "设置"
-            }
-          >
-            <Icon name="settings" size={14} />
-            {!compactButtons && <span>设置</span>}
-            {update.status === "available" && (
-              <span className="update-dot" aria-label="有新版本" />
-            )}
-          </button>
-        </div>
-        <div className="toolbar-divider" aria-hidden="true" />
-        <div className={`toolbar-segment toolbar-middle${listScrolled ? " frosted" : ""}`}>
-          <ArticleListHeader
-            data={data}
-            scope={scope}
-            scopeTitle={scopeTitle}
-            articleCount={articles.length}
-            hasUnread={articles.some((a) => !a.is_read)}
-            scrolled={listScrolled}
-            onAddFeed={openAddFeed}
-            onSync={() => void runSync()}
-            syncing={busy}
-            query={query}
-            onQueryChange={setQuery}
-            onFilter={(filter) => patchSettings({ filter })}
-            onMarkAllRead={markAllRead}
-          />
-        </div>
-        <div className="toolbar-divider" aria-hidden="true" />
-        <div className={`toolbar-segment toolbar-right${readingScrolled ? " frosted" : ""}`}>
-          <ReadingHeader
-            article={selected}
-            settings={settings}
-            feedTitle={feedTitle}
-            fetching={!!selected && fetchingId === selected.id}
-            scrolled={readingScrolled}
-            onFetchFullText={(a) => void fetchFullText(a)}
-            onOpenOriginal={openOriginal}
-            onToggleStar={toggleStar}
-          />
-        </div>
-      </header>
-
       <div className="workspace" ref={workspaceRef}>
         <FeedPane
           feeds={accountFeeds}
@@ -1088,6 +984,30 @@ export default function App() {
           scope={scope}
           onScope={setScope}
           onRemoveFeed={(id) => void removeFeed(id)}
+          menuSlot={
+            <AppMenu
+              accounts={data.accounts}
+              activeAccountId={activeAccount?.id ?? null}
+              unreadByAccount={unreadByAccount}
+              accountKindLabel={accountKindLabel}
+              onSwitchAccount={(id) => void switchToAccount(id)}
+              onSettings={() => setDialog("settings")}
+              onAddFeed={openAddFeed}
+              onSearch={() => setSearchOpen(true)}
+              updateAvailable={update.status === "available"}
+            />
+          }
+          syncSlot={
+            <button
+              className={`tool-btn quiet feed-sync-btn${compactButtons ? " icon-only" : ""}`}
+              disabled={busy}
+              onClick={() => void runSync()}
+              title={busy ? "同步中…" : "同步"}
+            >
+              <Icon name="sync" size={14} className={busy ? "spinning" : undefined} />
+              {!compactButtons && <span>{busy ? "同步中…" : "同步"}</span>}
+            </button>
+          }
         />
         <div
           className={`splitter${dragging === "feed" ? " dragging" : ""}`}
@@ -1101,6 +1021,18 @@ export default function App() {
           onSelect={handleSelect}
           onToggleStar={toggleStar}
           onScrolledChange={setListScrolled}
+          headerSlot={
+            <ArticleListHeader
+              data={data}
+              scope={scope}
+              scopeTitle={scopeTitle}
+              articleCount={articles.length}
+              hasUnread={articles.some((a) => !a.is_read)}
+              scrolled={listScrolled}
+              onFilter={(filter) => patchSettings({ filter })}
+              onMarkAllRead={markAllRead}
+            />
+          }
         />
         <div
           className={`splitter${dragging === "article" ? " dragging" : ""}`}
@@ -1108,8 +1040,15 @@ export default function App() {
         />
         <ReadingPane
           article={selected}
+          settings={settings}
+          feedTitle={feedTitle}
           html={html}
+          fetching={!!selected && fetchingId === selected.id}
+          scrolled={readingScrolled}
           onScrolledChange={setReadingScrolled}
+          onFetchFullText={(a) => void fetchFullText(a)}
+          onOpenOriginal={openOriginal}
+          onToggleStar={toggleStar}
         />
       </div>
 
@@ -1148,6 +1087,15 @@ export default function App() {
             />
           </div>
         </div>
+      )}
+
+      {searchOpen && (
+        <SearchDialog
+          query={query}
+          resultCount={searchResult?.query === query.trim() ? searchResult.ids.length : null}
+          onQueryChange={setQuery}
+          onClose={() => setSearchOpen(false)}
+        />
       )}
 
       {dialog === "settings" && (

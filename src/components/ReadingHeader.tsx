@@ -1,4 +1,5 @@
 import { memo } from "react";
+import type { RefObject } from "react";
 import type { AppSettings, Article } from "../types";
 
 interface Props {
@@ -10,6 +11,7 @@ interface Props {
   onFetchFullText: (article: Article) => void;
   onOpenOriginal: (url: string) => void;
   onToggleStar: (article: Article) => void;
+  containerRef?: RefObject<HTMLDivElement | null>;
 }
 
 function ReadingHeader({
@@ -21,6 +23,7 @@ function ReadingHeader({
   onFetchFullText,
   onOpenOriginal,
   onToggleStar,
+  containerRef,
 }: Props) {
   const date = article?.published
     ? new Date(article.published * 1000).toLocaleString("zh-CN", {
@@ -33,7 +36,11 @@ function ReadingHeader({
     : "";
 
   return (
-    <div key={article?.id ?? "empty"} className={`reading-head${scrolled ? " frosted" : ""}`}>
+    <div
+      key={article?.id ?? "empty"}
+      ref={containerRef}
+      className={`reading-head${scrolled ? " frosted" : ""}`}
+    >
       {article ? (
         <>
           <h2

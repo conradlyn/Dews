@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import type { AppData, Article, Scope } from "../types";
 
 interface Props {
@@ -9,6 +10,7 @@ interface Props {
   onSelect: (id: string) => void;
   onToggleStar: (article: Article) => void;
   onScrolledChange: (scrolled: boolean) => void;
+  headerSlot?: ReactNode;
 }
 
 const THUMB_PX: Record<number, number> = { 1: 48, 2: 72, 3: 104 };
@@ -49,6 +51,7 @@ function ArticleList({
   onSelect,
   onToggleStar,
   onScrolledChange,
+  headerSlot,
 }: Props) {
   const settings = data.settings;
   const thumbPx = THUMB_PX[settings.thumbnail_size] ?? 0;
@@ -94,6 +97,7 @@ function ArticleList({
       }}
     >
       <div className="scroll" ref={scrollRef} onScroll={onScroll}>
+        {headerSlot}
         {visible.map((article, index) => {
           const feed = feedById.get(article.feed_id);
           const thumbUrl = secureThumbUrl(article.thumbnail_url);

@@ -1,40 +1,72 @@
 import { memo, useCallback, useEffect, useRef } from "react";
-import type { Article } from "../types";
+import type { AppSettings, Article } from "../types";
+import ReadingHeader from "./ReadingHeader";
 
 interface Props {
   article: Article | null;
+  settings: AppSettings;
+  feedTitle: string;
   html: string;
+  fetching: boolean;
+  scrolled: boolean;
   onScrolledChange: (scrolled: boolean) => void;
+  onFetchFullText: (article: Article) => void;
+  onOpenOriginal: (url: string) => void;
+  onToggleStar: (article: Article) => void;
 }
 
-function ReadingPane({ article, html, onScrolledChange }: Props) {
+function ReadingPane({
+  article,
+  settings,
+  feedTitle,
+  html,
+  fetching,
+  scrolled,
+  onScrolledChange,
+  onFetchFullText,
+  onOpenOriginal,
+  onToggleStar,
+}: Props) {
+  const headRef = useRef<HTMLDivElement | null>(null);
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const cleanupRef = useRef<(() => void) | null>(null);
 
-  // The title block lives in the toolbar above the workspace, so the iframe
-  // only reports scroll state for the frosted header there.
+  // The title block floats above the iframe so scrolled text can pass under
+  // it. Reserve its height inside the document and expose the same value to
+  // the outline pill, then report scroll state for the frosted background.
   const onFrameLoad = useCallback(() => {
     cleanupRef.current?.();
     cleanupRef.current = null;
+    const head = headRef.current;
     const frame = frameRef.current;
+    if (!head || !frame) return;
     try {
-      const doc = frame?.contentDocument;
-      const win = frame?.contentWindow;
-      if (!doc || !win) return;
+      const doc = frame.contentDocument;
+      const win = frame.contentWindow;
+      if (!doc || !win || !doc.body) return;
+      const pad = () => {
+        const height = Math.ceil(head.getBoundingClientRect().height);
+        doc.documentElement.style.setProperty("--dews-header-height", `${height}px`);
+        doc.body.style.paddingTop = `${height + 8}px`;
+      };
+      pad();
+      const ro = new ResizeObserver(pad);
+      ro.observe(head);
       const onScroll = () => {
-        const top = win.scrollY || doc.documentElement.scrollTop || doc.body?.scrollTop || 0;
+        const top = win.scrollY || doc.documentElement.scrollTop || doc.body!.scrollTop || 0;
         onScrolledChange(top > 1);
       };
       win.addEventListener("scroll", onScroll, { passive: true });
-      cleanupRef.current = () => win.removeEventListener("scroll", onScroll);
+      cleanupRef.current = () => {
+        ro.disconnect();
+        win.removeEventListener("scroll", onScroll);
+      };
     } catch {
       // Cross-origin srcDoc: leave the header in its normal state.
     }
   }, [onScrolledChange]);
 
-  useEffect(() => {
-    return () => cleanupRef.current?.();
-  }, []);
+  useEffect(() => () => cleanupRef.current?.(), []);
 
   useEffect(() => {
     onScrolledChange(false);
@@ -54,6 +86,17 @@ function ReadingPane({ article, html, onScrolledChange }: Props) {
 
   return (
     <section className="reading-pane">
+      <ReadingHeader
+        article={article}
+        settings={settings}
+        feedTitle={feedTitle}
+        fetching={fetching}
+        scrolled={scrolled}
+        containerRef={headRef}
+        onFetchFullText={onFetchFullText}
+        onOpenOriginal={onOpenOriginal}
+        onToggleStar={onToggleStar}
+      />
       {html ? (
         <iframe
           key={article.id}
