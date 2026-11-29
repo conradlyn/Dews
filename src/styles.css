@@ -27,11 +27,14 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; }
   --glass-bg: rgba(251, 252, 253, 0.60);
   --glass-reading-bg: rgba(255, 255, 255, 0.62);
   --glass-border: rgba(216, 222, 228, 0.7);
-  /* Neutral grey surfaces for the feed tree and list selection. */
+  /* Neutral grey surfaces for the feed tree; selected rows use a deep
+     brand red with white text so the active item reads at a glance. */
   --feed-bg: #f2f3f5;
   --feed-hover: #e9ebee;
-  --feed-selected: #e1e4e8;
-  --article-selected: #e9ebee;
+  --feed-selected: #c21d1d;
+  --article-selected: #c21d1d;
+  --selected-fg: #ffffff;
+  --selected-muted: rgba(255, 255, 255, 0.82);
   --article-title-strong: #111418;
   --article-snippet-strong: #3b434c;
   --settings-nav-bg: #f2f3f5;
@@ -78,8 +81,10 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; }
   --glass-border: rgba(48, 54, 61, 0.75);
   --feed-bg: #171c22;
   --feed-hover: #242b34;
-  --feed-selected: #2c343e;
-  --article-selected: #262d36;
+  --feed-selected: #9e1b1b;
+  --article-selected: #9e1b1b;
+  --selected-fg: #ffffff;
+  --selected-muted: rgba(255, 255, 255, 0.78);
   --article-title-strong: #f0f6fc;
   --article-snippet-strong: #c2ccd6;
   --settings-nav-bg: #171c22;
@@ -101,15 +106,53 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; }
 
 /* ---------- toolbar ---------- */
 
+/* The toolbar mirrors the three workspace columns, with the same two 1px
+   dividers, so the vertical lines run from the window top to the bottom. */
 .toolbar {
-  height: 46px;
-  flex: 0 0 46px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 12px;
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: var(--feed-width, 266px) 1px var(--article-width, 404px) 1px minmax(0, 1fr);
+  align-items: stretch;
   border-bottom: 1px solid var(--border);
   background: var(--pane-bg);
+}
+.toolbar-segment {
+  min-width: 0;
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  transition: background-color 0.22s ease;
+}
+.toolbar-left {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+.toolbar-divider {
+  background: var(--border-soft);
+  box-shadow: 1px 0 4px var(--splitter-shadow);
+}
+.toolbar-segment.frosted {
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
+  backdrop-filter: blur(14px) saturate(160%);
+}
+.toolbar-right.frosted { background: var(--glass-reading-bg); }
+/* Header internals no longer own a background or sticky position. */
+.toolbar .pane-head,
+.toolbar .reading-head {
+  position: static;
+  padding: 0;
+  border-bottom: 0;
+  background: transparent;
+}
+.toolbar .pane-head.frosted,
+.toolbar .reading-head.frosted {
+  background: transparent;
+  border-color: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 .brand {
@@ -451,7 +494,54 @@ body.splitter-idle .splitter { cursor: default !important; }
   margin-bottom: 8px;
 }
 
-.pane-title small { color: var(--muted); font-weight: 400; }
+.pane-title-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.pane-title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pane-favicon,
+.pane-favicon-fallback {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 3px;
+  object-fit: contain;
+  font-size: 13px;
+  line-height: 1;
+}
+.pane-title small { color: var(--muted); font-weight: 400; flex: 0 0 auto; }
+
+/* Feed actions sit above the list: the two buttons keep a fixed size while
+   the search field grows so its right edge matches the list pane exactly. */
+.pane-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.pane-tool {
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+.pane-tool.icon-only { width: 28px; padding: 0; }
+.pane-search {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  height: 28px;
+  font-size: 11.5px;
+}
 
 .pane-actions { display: flex; align-items: center; gap: 6px; min-width: 0; }
 
@@ -577,7 +667,17 @@ body.splitter-idle .splitter { cursor: default !important; }
   transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 .feed-row:hover { background: var(--feed-hover); }
-.feed-row.selected { background: var(--feed-selected); border-left-color: transparent; color: var(--fg); font-weight: 650; }
+.feed-row.selected,
+.feed-row.selected:hover {
+  background: var(--feed-selected);
+  border-left-color: transparent;
+  color: var(--selected-fg);
+  font-weight: 650;
+}
+.feed-row.selected .count,
+.feed-row.selected .twisty { color: var(--selected-muted); }
+.feed-row.selected .favicon { opacity: 1; }
+.feed-row.selected .remove { color: var(--selected-fg); }
 .feed-row .label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .feed-row .count { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 11.5px; }
 .feed-row.group { font-weight: 650; }
@@ -616,6 +716,18 @@ body.splitter-idle .splitter { cursor: default !important; }
 
 /* ---------- article list ---------- */
 
+/* Switching scope or article briefly rises the new content into place. */
+@keyframes row-rise {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.article-row {
+  animation: row-rise 0.14s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .article-row, .reading-head, .reading-frame { animation: none; }
+}
+
 .article-row {
   display: flex;
   gap: 10px;
@@ -635,7 +747,19 @@ body.splitter-idle .splitter { cursor: default !important; }
   font-size: 12px;
   border-bottom: 1px solid var(--border-soft);
 }
-.article-row.selected { background: var(--article-selected); border-left-color: transparent; }
+.article-row.selected,
+.article-row.selected:hover {
+  background: var(--article-selected);
+  border-left-color: transparent;
+}
+.article-row.selected .title,
+.article-row.selected.read .title,
+.article-row.selected .snippet,
+.article-row.selected.read .snippet,
+.article-row.selected .meta .source { color: var(--selected-fg); }
+.article-row.selected .meta { color: var(--selected-muted); }
+.article-row.selected .star { color: var(--selected-muted); }
+.article-row.selected .star.on { color: #ffd36b; }
 .article-row.read .title { color: var(--muted); font-weight: 800; }
 .article-row .body { flex: 1; min-width: 0; }
 .article-row .title {
@@ -711,6 +835,7 @@ body.splitter-idle .splitter { cursor: default !important; }
   border-bottom: 1px solid var(--border);
   background: var(--bg);
   transition: background-color 0.22s ease, border-color 0.22s ease;
+  animation: pane-in 0.16s ease-out;
 }
 /* When the header overlays the iframe, scrolled article text passes behind it.
    Frost it on scroll so that text is faintly visible through the glass. */
@@ -739,7 +864,7 @@ body.splitter-idle .splitter { cursor: default !important; }
   width: 100%;
   border: 0;
   background: var(--bg);
-  animation: pane-in 0.24s ease-out;
+  animation: pane-in 0.16s ease-out;
 }
 .reading-loading {
   flex: 1;

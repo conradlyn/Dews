@@ -1,4 +1,10 @@
-import { memo, useMemo, useState } from "react";
+import { memo, useMemo, useRef, useState } from "react";
+import { api } from "../api";
+import {
+  faviconUrl as buildFaviconUrl,
+  feedOrigin,
+  secureOrigin,
+} from "../favicon";
 import type { AppSettings, Article, Feed, FeedGroup, Scope } from "../types";
 
 interface Props {
@@ -23,6 +29,8 @@ function sameScope(a: Scope, b: Scope): boolean {
 function FeedPane({ feeds, groups, articles, settings, scope, onScope, onRemoveFeed }: Props) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [failedIcons, setFailedIcons] = useState<Set<string>>(new Set());
+  const [resolvedIcons, setResolvedIcons] = useState<Record<string, string>>({});
+  const attemptedIcons = useRef<Set<string>>(new Set());
 
   // FreshRSS subscription data often has no website field and feeds are
   // identified as "feed/2". Article links still carry the real site origin,
@@ -45,19 +53,8 @@ function FeedPane({ feeds, groups, articles, settings, scope, onScope, onRemoveF
     return map;
   }, [articles, feeds]);
 
-  const faviconUrl = (feed: Feed): string | null => {
-    for (const raw of [feed.website, feed.url, siteOriginByFeed.get(feed.id)]) {
-      if (!raw) continue;
-      try {
-        const url = new URL(raw);
-        if (url.protocol !== "http:" && url.protocol !== "https:") continue;
-        return `${url.origin}/favicon.ico`;
-      } catch {
-        // Try the next candidate.
-      }
-    }
-    return null;
-  };
+  const faviconFor = (feed: Feed): string | null =>
+    buildFaviconUrl(feed, siteOriginByFeed.get(feed.id));
 
   const unreadByFeed = useMemo(() => {
     const map = new Map<string, number>();
@@ -78,8 +75,8 @@ function FeedPane({ feeds, groups, articles, settings, scope, onScope, onRemoveF
 
   const feedRow = (feed: Feed, nested = false) => {
     const count = unreadByFeed.get(feed.id) ?? 0;
-    const icon = faviconUrl(feed);
-    const showIcon = icon && !failedIcons.has(feed.id);
+    const icon = resolvedIcons[feed.id] ?? faviconFor(feed);
+    const showIcon = !!icon && !failedIcons.has(feed.id);
     return (
       <div
         key={feed.id}
@@ -92,9 +89,25 @@ function FeedPane({ feeds, groups, articles, settings, scope, onScope, onRemoveF
             className="favicon icon-img"
             src={icon}
             alt=""
-            onError={() =>
-              setFailedIcons((prev) => new Set(prev).add(feed.id))
-            }
+            onError={() => {
+              setFailedIcons((prev) => new Set(prev).add(feed.id));
+              const origin = feedOrigin(feed, siteOriginByFeed.get(feed.id));
+              if (!origin || attemptedIcons.current.has(feed.id)) return;
+              attemptedIcons.current.add(feed.id);
+              void api
+                .fetchFavicon(secureOrigin(origin))
+                .then((dataUrl) => {
+                  setResolvedIcons((prev) => ({ ...prev, [feed.id]: dataUrl }));
+                  setFailedIcons((prev) => {
+                    const next = new Set(prev);
+                    next.delete(feed.id);
+                    return next;
+                  });
+                })
+                .catch(() => {
+                  // Keep the neutral placeholder if the site has no icon.
+                });
+            }}
           />
         ) : (
           <span className="favicon">📰</span>

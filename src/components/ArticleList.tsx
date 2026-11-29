@@ -1,17 +1,14 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { AppData, Article, Scope } from "../types";
-import Icon from "./icons";
 
 interface Props {
   data: AppData;
   scope: Scope;
-  scopeTitle: string;
   articles: Article[];
   selectedId: string | null;
   onSelect: (id: string) => void;
   onToggleStar: (article: Article) => void;
-  onFilter: (filter: string) => void;
-  onMarkAllRead: () => void;
+  onScrolledChange: (scrolled: boolean) => void;
 }
 
 const THUMB_PX: Record<number, number> = { 1: 48, 2: 72, 3: 104 };
@@ -47,18 +44,15 @@ function shortDate(seconds: number): string {
 function ArticleList({
   data,
   scope,
-  scopeTitle,
   articles,
   selectedId,
   onSelect,
   onToggleStar,
-  onFilter,
-  onMarkAllRead,
+  onScrolledChange,
 }: Props) {
   const settings = data.settings;
   const thumbPx = THUMB_PX[settings.thumbnail_size] ?? 0;
   const showSnippet = settings.summary_lines > 0;
-  const hasUnread = useMemo(() => articles.some((a) => !a.is_read), [articles]);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [limit, setLimit] = useState(PAGE_SIZE);
   const [failedThumbs, setFailedThumbs] = useState<Set<string>>(() => new Set());
@@ -69,28 +63,21 @@ function ArticleList({
   useEffect(() => {
     setLimit(PAGE_SIZE);
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [scopeKey]);
+    onScrolledChange(false);
+  }, [scopeKey, onScrolledChange]);
 
   const feedById = useMemo(
     () => new Map(data.feeds.map((f) => [f.id, f] as const)),
     [data.feeds],
   );
 
-  const scopeLabel = scope.type === "feed"
-    ? feedById.get(scope.id)?.title ?? scopeTitle
-    : scope.type === "group"
-      ? data.groups.find((g) => g.id === scope.id)?.name ?? scopeTitle
-      : scopeTitle;
-
   // Incrementally reveal rows as the user nears the bottom. Rendering all
   // 7000+ rows at once creates tens of thousands of DOM nodes and freezes the
   // WebView on launch; this keeps the initial mount bounded.
-  const [scrolled, setScrolled] = useState(false);
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
-    // Frost the sticky header only while actually scrolled down.
-    setScrolled(el.scrollTop > 1);
+    onScrolledChange(el.scrollTop > 1);
     if (el.scrollTop + el.clientHeight >= el.scrollHeight - 600) {
       setLimit((prev) => Math.min(prev + PAGE_SIZE, articles.length));
     }
@@ -107,41 +94,7 @@ function ArticleList({
       }}
     >
       <div className="scroll" ref={scrollRef} onScroll={onScroll}>
-        <div className={`pane-head${scrolled ? " frosted" : ""}`}>
-          <div className="pane-title">
-            <span title={scopeLabel}>{scopeLabel}</span>
-            <small>{articles.length} 篇</small>
-          </div>
-          <div className="pane-actions">
-            <div className="segmented">
-              {([
-                ["all", "全部", "all"],
-                ["unread", "未读", "unread"],
-                ["read", "已读", "read"],
-              ] as const).map(([value, label, icon]) => (
-                <button
-                  key={value}
-                  className={`filter-chip${settings.filter === value ? " on" : ""}`}
-                  onClick={() => onFilter(value)}
-                  title={label}
-                >
-                  <Icon name={icon} />
-                  <span>{label}</span>
-                </button>
-              ))}
-            </div>
-            <button
-              className="filter-chip mark-all-read"
-              onClick={onMarkAllRead}
-              disabled={!hasUnread}
-              title="将当前列表中的文章全部标为已读"
-            >
-              <Icon name="check-all" />
-              <span>全部已读</span>
-            </button>
-          </div>
-        </div>
-        {visible.map((article) => {
+        {visible.map((article, index) => {
           const feed = feedById.get(article.feed_id);
           const thumbUrl = secureThumbUrl(article.thumbnail_url);
           const showThumb = thumbPx > 0 && !!thumbUrl && !failedThumbs.has(article.id);
@@ -149,8 +102,9 @@ function ArticleList({
           const largeThumb = settings.thumbnail_size >= 3 && showThumb;
           return (
             <article
-              key={article.id}
+              key={`${scopeKey}:${article.id}`}
               className={`article-row${article.is_read ? " read" : ""}${selectedId === article.id ? " selected" : ""}${largeThumb ? " thumb-large" : ""}`}
+              style={{ animationDelay: `${Math.min(index, 10) * 12}ms` }}
               onClick={() => onSelect(article.id)}
             >
               {showThumb ? (

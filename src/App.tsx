@@ -7,8 +7,10 @@ import type { Update } from "@tauri-apps/plugin-updater";
 import { api } from "./api";
 import rssIcon from "./assets/rss.png";
 import ArticleList from "./components/ArticleList";
+import ArticleListHeader from "./components/ArticleListHeader";
 import Icon from "./components/icons";
 import FeedPane from "./components/FeedPane";
+import ReadingHeader from "./components/ReadingHeader";
 import ReadingPane from "./components/ReadingPane";
 import SettingsDialog from "./components/SettingsDialog";
 import type {
@@ -73,6 +75,8 @@ export default function App() {
   const [version, setVersion] = useState("");
   const [update, setUpdate] = useState<UpdateState>({ status: "idle" });
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [listScrolled, setListScrolled] = useState(false);
+  const [readingScrolled, setReadingScrolled] = useState(false);
   // The plugin's Update handle owns a Rust-side resource, so it cannot live in
   // React state; only its serialisable description does.
   const pendingUpdate = useRef<Update | null>(null);
@@ -982,97 +986,100 @@ export default function App() {
   } as CSSProperties;
 
   return (
-    <div className={shellClass}>
+    <div className={shellClass} style={workspaceStyle}>
       <header className="toolbar">
-        <div className="brand">
-          <img className="brand-mark" src={rssIcon} alt="" />
-          <span>Dews</span>
-        </div>
-        <button
-          className={`tool-btn quiet${compactButtons ? " icon-only" : ""}`}
-          onClick={openAddFeed}
-          title="添加订阅"
-        >
-          <Icon name="add-feed" size={14} />
-          {!compactButtons && <span>添加订阅</span>}
-        </button>
-        <button
-          className={`tool-btn quiet${compactButtons ? " icon-only" : ""}`}
-          disabled={busy}
-          onClick={() => void runSync()}
-          title={busy ? "同步中…" : "同步"}
-        >
-          <Icon
-            name="sync"
-            size={14}
-            className={busy ? "spinning" : undefined}
-          />
-          {!compactButtons && <span>{busy ? "同步中…" : "同步"}</span>}
-        </button>
-        <input
-          className="search-box"
-          type="text"
-          placeholder="搜索标题 / 摘要 / 正文"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        <div className="toolbar-spacer" />
-        <div className="account-switcher">
+        <div className="toolbar-segment toolbar-left">
+          <div className="brand">
+            <img className="brand-mark" src={rssIcon} alt="" />
+          </div>
+          <div className="account-switcher">
+            <button
+              className="account-chip"
+              onClick={() => setAccountMenuOpen((open) => !open)}
+              title="切换账户"
+              aria-haspopup="menu"
+              aria-expanded={accountMenuOpen}
+            >
+              <Icon name="account" size={13} />
+              <span className="account-name">{activeAccount?.name || "本地账户"}</span>
+              <span className="account-caret" aria-hidden="true">
+                ▾
+              </span>
+            </button>
+            {accountMenuOpen && (
+              <div className="account-menu" role="menu">
+                {data.accounts.map((account) => {
+                  const count = unreadByAccount.get(account.id) ?? 0;
+                  return (
+                    <button
+                      key={account.id}
+                      role="menuitemradio"
+                      aria-checked={account.is_active}
+                      className={`account-item${account.is_active ? " active" : ""}`}
+                      onClick={() => void switchToAccount(account.id)}
+                    >
+                      <span className="account-dot" aria-hidden="true" />
+                      <span className="account-item-name">{account.name}</span>
+                      <span className="account-kind">
+                        {accountKindLabel(account.kind)}
+                      </span>
+                      {count > 0 && <span className="account-count">{count}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
           <button
-            className="account-chip"
-            onClick={() => setAccountMenuOpen((open) => !open)}
-            title="切换账户"
-            aria-haspopup="menu"
-            aria-expanded={accountMenuOpen}
+            className={`tool-btn quiet${compactButtons ? " icon-only" : ""}${update.status === "available" ? " has-update" : ""}`}
+            onClick={() => setDialog("settings")}
+            title={
+              update.status === "available"
+                ? `设置（可更新到 v${update.version}）`
+                : "设置"
+            }
           >
-            <Icon name="account" size={13} />
-            <span className="account-name">{activeAccount?.name || "本地账户"}</span>
-            <span className="account-caret" aria-hidden="true">
-              ▾
-            </span>
+            <Icon name="settings" size={14} />
+            {!compactButtons && <span>设置</span>}
+            {update.status === "available" && (
+              <span className="update-dot" aria-label="有新版本" />
+            )}
           </button>
-          {accountMenuOpen && (
-            <div className="account-menu" role="menu">
-              {data.accounts.map((account) => {
-                const count = unreadByAccount.get(account.id) ?? 0;
-                return (
-                  <button
-                    key={account.id}
-                    role="menuitemradio"
-                    aria-checked={account.is_active}
-                    className={`account-item${account.is_active ? " active" : ""}`}
-                    onClick={() => void switchToAccount(account.id)}
-                  >
-                    <span className="account-dot" aria-hidden="true" />
-                    <span className="account-item-name">{account.name}</span>
-                    <span className="account-kind">
-                      {accountKindLabel(account.kind)}
-                    </span>
-                    {count > 0 && <span className="account-count">{count}</span>}
-                  </button>
-                );
-              })}
-            </div>
-          )}
         </div>
-        <button
-          className={`tool-btn quiet${compactButtons ? " icon-only" : ""}${update.status === "available" ? " has-update" : ""}`}
-          onClick={() => setDialog("settings")}
-          title={
-            update.status === "available"
-              ? `设置（可更新到 v${update.version}）`
-              : "设置"
-          }
-        >
-          <Icon name="settings" size={14} />
-          {!compactButtons && <span>设置</span>}
-          {update.status === "available" && (
-            <span className="update-dot" aria-label="有新版本" />
-          )}
-        </button>
+        <div className="toolbar-divider" aria-hidden="true" />
+        <div className={`toolbar-segment toolbar-middle${listScrolled ? " frosted" : ""}`}>
+          <ArticleListHeader
+            data={data}
+            scope={scope}
+            scopeTitle={scopeTitle}
+            articleCount={articles.length}
+            hasUnread={articles.some((a) => !a.is_read)}
+            scrolled={listScrolled}
+            onAddFeed={openAddFeed}
+            onSync={() => void runSync()}
+            syncing={busy}
+            query={query}
+            onQueryChange={setQuery}
+            onFilter={(filter) => patchSettings({ filter })}
+            onMarkAllRead={markAllRead}
+          />
+        </div>
+        <div className="toolbar-divider" aria-hidden="true" />
+        <div className={`toolbar-segment toolbar-right${readingScrolled ? " frosted" : ""}`}>
+          <ReadingHeader
+            article={selected}
+            settings={settings}
+            feedTitle={feedTitle}
+            fetching={!!selected && fetchingId === selected.id}
+            scrolled={readingScrolled}
+            onFetchFullText={(a) => void fetchFullText(a)}
+            onOpenOriginal={openOriginal}
+            onToggleStar={toggleStar}
+          />
+        </div>
       </header>
 
-      <div className="workspace" ref={workspaceRef} style={workspaceStyle}>
+      <div className="workspace" ref={workspaceRef}>
         <FeedPane
           feeds={accountFeeds}
           groups={accountGroups}
@@ -1089,13 +1096,11 @@ export default function App() {
         <ArticleList
           data={data}
           scope={scope}
-          scopeTitle={scopeTitle}
           articles={articles}
           selectedId={selectedId}
           onSelect={handleSelect}
           onToggleStar={toggleStar}
-          onFilter={(filter) => patchSettings({ filter })}
-          onMarkAllRead={markAllRead}
+          onScrolledChange={setListScrolled}
         />
         <div
           className={`splitter${dragging === "article" ? " dragging" : ""}`}
@@ -1103,13 +1108,8 @@ export default function App() {
         />
         <ReadingPane
           article={selected}
-          settings={settings}
-          feedTitle={feedTitle}
           html={html}
-          fetching={!!selected && fetchingId === selected.id}
-          onFetchFullText={(a) => void fetchFullText(a)}
-          onOpenOriginal={openOriginal}
-          onToggleStar={toggleStar}
+          onScrolledChange={setReadingScrolled}
         />
       </div>
 

@@ -453,6 +453,139 @@ pub async fn fetch_image_data(url: String, referer: Option<String>) -> Result<St
     Ok(data_url)
 }
 
+fn favicon_cache() -> &'static Mutex<HashMap<String, Option<String>>> {
+    static CACHE: std::sync::OnceLock<Mutex<HashMap<String, Option<String>>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn favicon_link_re() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"(?is)<link\b[^>]*>").unwrap())
+}
+
+fn favicon_attr(tag: &str, name: &str) -> Option<String> {
+    let pattern = format!(r#"(?i)\b{name}\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#);
+    let re = regex::Regex::new(&pattern).ok()?;
+    let caps = re.captures(tag)?;
+    let raw = caps
+        .get(1)
+        .or_else(|| caps.get(2))
+        .or_else(|| caps.get(3))?
+        .as_str();
+    Some(
+        raw.replace("&amp;", "&")
+            .replace("&#038;", "&")
+            .replace("&quot;", "\"")
+            .trim()
+            .to_string(),
+    )
+}
+
+/// Resolve a URL to HTTPS so the WebView can use a data URL safely.
+fn https_url(url: url::Url) -> Option<String> {
+    match url.scheme() {
+        "https" => Some(url.to_string()),
+        "http" => {
+            let raw = url.to_string();
+            Some(format!("https://{}", &raw[7..]))
+        }
+        _ => None,
+    }
+}
+
+fn favicon_candidates(html: &str, base: &url::Url) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for found in favicon_link_re().find_iter(html) {
+        let tag = found.as_str();
+        let is_icon = favicon_attr(tag, "rel")
+            .map(|rel| {
+                rel.split_whitespace().any(|part| {
+                    matches!(
+                        part.to_ascii_lowercase().as_str(),
+                        "icon" | "shortcut" | "apple-touch-icon"
+                    )
+                })
+            })
+            .unwrap_or(false);
+        if !is_icon {
+            continue;
+        }
+        if let Some(href) = favicon_attr(tag, "href") {
+            if let Ok(abs) = base.join(&href) {
+                if let Some(url) = https_url(abs) {
+                    if !out.contains(&url) {
+                        out.push(url);
+                    }
+                }
+            }
+        }
+        if out.len() >= 4 {
+            break;
+        }
+    }
+    for path in ["/favicon.ico", "/favicon.png", "/apple-touch-icon.png"] {
+        if let Ok(abs) = base.join(path) {
+            if let Some(url) = https_url(abs) {
+                if !out.contains(&url) {
+                    out.push(url);
+                }
+            }
+        }
+    }
+    out
+}
+
+async fn fetch_favicon_inner(client: &reqwest::Client, origin: &str) -> Option<String> {
+    let base = url::Url::parse(&format!("{origin}/")).ok()?;
+    let response = client
+        .get(base.clone())
+        .header(reqwest::header::ACCEPT, "text/html,application/xhtml+xml")
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    let bytes = response.bytes().await.ok()?;
+    let html = String::from_utf8_lossy(&bytes[..bytes.len().min(400_000)]);
+    let candidates = favicon_candidates(&html, &base);
+    let budget = std::sync::atomic::AtomicUsize::new(0);
+    for url in candidates {
+        if let Some(data_url) = images::download_image_data_url(client, &url, origin, &budget).await
+        {
+            return Some(data_url);
+        }
+    }
+    None
+}
+
+/// Resolve a feed's icon from the site's declared <link rel="icon"> rather
+/// than assuming /favicon.ico. Returns a data URL so WKWebView never fetches
+/// a plain-HTTP or hotlink-protected icon itself.
+#[tauri::command]
+pub async fn fetch_favicon(origin: String) -> Result<String, String> {
+    let parsed = url::Url::parse(&origin).map_err(|e| format!("无效的站点地址：{e}"))?;
+    let secure = https_url(parsed).ok_or_else(|| "不支持的站点地址".to_string())?;
+    let base = secure.trim_end_matches('/').to_string();
+    if let Ok(cache) = favicon_cache().lock() {
+        if let Some(cached) = cache.get(&base) {
+            return cached.clone().ok_or_else(|| "未找到站点图标".to_string());
+        }
+    }
+    let client = browser_image_client()?;
+    let found = tokio::time::timeout(Duration::from_secs(9), fetch_favicon_inner(&client, &base))
+        .await
+        .ok()
+        .flatten();
+    if let Ok(mut cache) = favicon_cache().lock() {
+        if cache.len() >= 128 {
+            cache.clear();
+        }
+        cache.insert(base, found.clone());
+    }
+    found.ok_or_else(|| "未找到站点图标".to_string())
+}
+
 /// Fetch the original web page for an article and extract its full text.
 /// The result replaces `content_html` and is rendered with the reading-pane
 /// CSS so the UI can show it immediately. Only http(s) links are followed.
