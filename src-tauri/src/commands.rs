@@ -299,29 +299,64 @@ pub fn is_portable() -> bool {
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-pub fn get_article_html(
+pub async fn get_article_html(
     id: String,
     settings_override: Option<AppSettings>,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    let data = state.lock()?;
-    let article = data
-        .articles
-        .iter()
-        .find(|a| a.id == id)
-        .ok_or_else(|| "找不到这篇文章".to_string())?;
-    let source = article
-        .content_html
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| article.summary_html.as_deref().filter(|s| !s.trim().is_empty()));
-    let base = article.link.as_deref().filter(|s| !s.trim().is_empty());
-    // Prefer the caller's live settings so typography changes take effect
-    // immediately, even before the debounced save reaches the backend.
-    let settings = settings_override.as_ref().unwrap_or(&data.settings);
+    // Snapshot under the lock, then release it before any network I/O.
+    let (source_owned, base_owned, settings) = {
+        let data = state.lock()?;
+        let article = data
+            .articles
+            .iter()
+            .find(|a| a.id == id)
+            .ok_or_else(|| "找不到这篇文章".to_string())?;
+        let source = article
+            .content_html
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| article.summary_html.as_deref().filter(|s| !s.trim().is_empty()))
+            .unwrap_or("")
+            .to_string();
+        let base = article
+            .link
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("")
+            .to_string();
+        // Clone the settings so typography changes take effect immediately,
+        // even before the debounced save reaches the backend.
+        let settings = settings_override.clone().unwrap_or_else(|| data.settings.clone());
+        (source, base, settings)
+    };
+
+    // Many feeds ship protocol-relative (`//host/img`) or plain `http://`
+    // image URLs. Inside the srcDoc iframe those resolve to http and are
+    // silently blocked by macOS App Transport Security, so other readers show
+    // the pictures while Dews does not. Download them with a browser-like
+    // Referer and inline as data URLs — this also defeats hotlink checks.
+    let body = if source_owned.trim().is_empty() {
+        source_owned
+    } else {
+        let page_url = if base_owned.trim().is_empty() {
+            "https://localhost/"
+        } else {
+            base_owned.as_str()
+        };
+        let image_client = reqwest::Client::builder()
+            .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36")
+            .timeout(std::time::Duration::from_secs(12))
+            .gzip(true)
+            .deflate(true)
+            .build()
+            .map_err(|e| format!("创建图片下载客户端失败：{e}"))?;
+        images::embed_images(&image_client, page_url, &source_owned).await
+    };
+
     let mut page = article_html::render(
-        source,
-        base,
+        Some(&body),
+        Some(&base_owned),
         settings.dark_theme,
         settings.font_size,
         Some(&settings.reading_font_family),
