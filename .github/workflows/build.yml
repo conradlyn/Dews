@@ -146,7 +146,8 @@ jobs:
       - name: Create dmg with hdiutil
         run: |
           APP="src-tauri/target/release/bundle/macos/Dews.app"
-          DMG="src-tauri/target/release/bundle/dmg/Dews_1.1.5_aarch64.dmg"
+          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          DMG="src-tauri/target/release/bundle/dmg/Dews_${VERSION}_aarch64.dmg"
           mkdir -p "$(dirname "$DMG")"
           hdiutil create -volname "Dews" -srcfolder "$APP" -ov -format UDZO "$DMG"
           hdiutil verify "$DMG"
