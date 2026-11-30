@@ -855,7 +855,7 @@ body.splitter-idle .splitter { cursor: default !important; }
   to { opacity: 1; transform: translateY(0); }
 }
 .article-row {
-  animation: row-rise 0.30s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: row-rise 0.48s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 @media (prefers-reduced-motion: reduce) {
   .article-row, .reading-head, .reading-frame { animation: none; }
@@ -979,7 +979,7 @@ body.splitter-idle .splitter { cursor: default !important; }
   row-gap: 8px;
   background: var(--bg);
   transition: background-color 0.22s ease;
-  animation: pane-in 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: pane-in 0.52s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .reading-head.frosted {
   background: var(--glass-reading-bg);
@@ -1042,7 +1042,7 @@ body.splitter-idle .splitter { cursor: default !important; }
   width: 100%;
   border: 0;
   background: var(--bg);
-  animation: pane-in 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: pane-in 0.52s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .reading-loading {
   flex: 1;
