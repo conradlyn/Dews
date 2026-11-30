@@ -159,7 +159,9 @@ function FeedPane({
       {syncSlot && <div className="feed-sync-float">{syncSlot}</div>}
       {menuSlot && (
         <div className={`feed-head${scrolled ? " frosted" : ""}`}>
-          <div className="feed-menu-slot">{menuSlot}</div>
+          <div className="feed-menu-slot" data-tauri-drag-region>
+            {menuSlot}
+          </div>
         </div>
       )}
       <div

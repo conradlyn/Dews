@@ -515,7 +515,8 @@ button:hover:not(:disabled) svg { color: var(--icon-hover); }
   display: flex;
   align-items: center;
   height: 100%;
-  padding: 0 12px;
+  /* macOS Overlay title bar: leave the top-left corner to the traffic lights. */
+  padding: 0 12px 0 78px;
 }
 .article-pane { width: var(--article-width, 404px); }
 
