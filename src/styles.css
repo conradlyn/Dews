@@ -130,10 +130,10 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; }
 .app-menu-trigger:hover,
 .app-menu-trigger.open { background: var(--btn-bg-hover); }
 .app-menu-popover {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
-  min-width: 220px;
+  position: fixed;
+  width: max-content;
+  min-width: 148px;
+  max-width: min(240px, calc(100vw - 16px));
   z-index: 30;
   padding: 6px;
   border: 1px solid var(--glass-border);
@@ -468,6 +468,47 @@ button:hover:not(:disabled) svg { color: var(--icon-hover); }
   line-height: 16px;
   text-align: center;
   flex: 0 0 auto;
+}
+
+/* ---------- Windows custom title bar ---------- */
+
+/* Native decorations are off on Windows (see tauri.windows.conf.json), so
+   this bar supplies dragging and window controls without a separator line. */
+.win-titlebar {
+  flex: 0 0 30px;
+  height: 30px;
+  display: flex;
+  align-items: stretch;
+  background: var(--bg);
+}
+.win-titlebar-drag {
+  flex: 1;
+  min-width: 0;
+  cursor: default;
+}
+.win-titlebar-controls { display: flex; flex: 0 0 auto; }
+.win-titlebar-btn {
+  width: 46px;
+  height: 30px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: default;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.win-titlebar-btn:hover { background: var(--btn-bg-hover); color: var(--fg); }
+.win-titlebar-btn.close:hover { background: #e81123; color: #ffffff; }
+.win-titlebar-btn svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 /* ---------- workspace ---------- */

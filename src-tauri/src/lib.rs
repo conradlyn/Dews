@@ -25,6 +25,7 @@ pub fn run() {
             commands::save_settings,
             commands::get_fonts,
             commands::is_portable,
+            commands::is_windows,
             commands::set_unread_badge,
             commands::restart_app,
             commands::search_articles,

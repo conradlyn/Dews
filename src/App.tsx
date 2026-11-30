@@ -14,6 +14,7 @@ import FeedPane from "./components/FeedPane";
 import ReadingPane from "./components/ReadingPane";
 import SearchDialog from "./components/SearchDialog";
 import SettingsDialog from "./components/SettingsDialog";
+import WindowsTitleBar from "./components/WindowsTitleBar";
 import type {
   AppData,
   AppSettings,
@@ -68,6 +69,7 @@ export default function App() {
   const [version, setVersion] = useState("");
   const [update, setUpdate] = useState<UpdateState>({ status: "idle" });
   const [searchOpen, setSearchOpen] = useState(false);
+  const [isWindows, setIsWindows] = useState(false);
   const [listScrolled, setListScrolled] = useState(false);
   const [readingScrolled, setReadingScrolled] = useState(false);
   // The plugin's Update handle owns a Rust-side resource, so it cannot live in
@@ -115,6 +117,10 @@ export default function App() {
   }, []);
 
   // Initial load: bootstrap + installed fonts.
+  useEffect(() => {
+    void api.isWindows().then(setIsWindows).catch(() => setIsWindows(false));
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     void Promise.all([api.bootstrap(), api.getFonts()])
@@ -976,6 +982,7 @@ export default function App() {
 
   return (
     <div className={shellClass} style={workspaceStyle}>
+      {isWindows && <WindowsTitleBar />}
       <div className="workspace" ref={workspaceRef}>
         <FeedPane
           feeds={accountFeeds}

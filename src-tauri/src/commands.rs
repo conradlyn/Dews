@@ -332,6 +332,13 @@ pub fn is_portable() -> bool {
     crate::data::store::JsonAppStore::is_portable()
 }
 
+/// The custom title bar is only rendered on Windows, where native window
+/// decorations are disabled by `tauri.windows.conf.json`.
+#[tauri::command]
+pub fn is_windows() -> bool {
+    cfg!(target_os = "windows")
+}
+
 // ---------------------------------------------------------------------------
 // Reading pane
 // ---------------------------------------------------------------------------

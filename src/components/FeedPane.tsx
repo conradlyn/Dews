@@ -160,8 +160,8 @@ function FeedPane({
         <div className={`feed-head${scrolled ? " frosted" : ""}`}>
           <div className="feed-menu-slot" data-tauri-drag-region>
             <div className="feed-head-actions">
-              {menuSlot}
               {syncSlot}
+              {menuSlot}
             </div>
           </div>
         </div>

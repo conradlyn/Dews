@@ -1,4 +1,5 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { Account } from "../types";
 
 interface Props {
@@ -22,6 +23,9 @@ function AppMenu({
 }: Props) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
   const leaveTimer = useRef<number | null>(null);
 
   const clearLeaveTimer = () => {
@@ -44,7 +48,8 @@ function AppMenu({
   useEffect(() => {
     if (!open) return;
     const close = (event: MouseEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) {
+      const target = event.target as Node;
+      if (!rootRef.current?.contains(target) && !popoverRef.current?.contains(target)) {
         clearLeaveTimer();
         setOpen(false);
       }
@@ -53,33 +58,46 @@ function AppMenu({
     return () => document.removeEventListener("mousedown", close);
   }, [open]);
 
+  // The popover is portaled out of the feed pane so the pane's clipping and
+  // stacking cannot cover it. Anchor it under the trigger, opening left/down
+  // like the reading outline, and keep it inside the window.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const trigger = triggerRef.current;
+      const popover = popoverRef.current;
+      if (!trigger || !popover) return;
+      const rect = trigger.getBoundingClientRect();
+      const width = popover.offsetWidth;
+      const height = popover.offsetHeight;
+      const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
+      const top =
+        rect.bottom + 6 + height > window.innerHeight - 8
+          ? Math.max(8, rect.top - height - 6)
+          : rect.bottom + 6;
+      setPosition({ left, top });
+    };
+    place();
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }, [open]);
+
   const run = (action: () => void) => {
     clearLeaveTimer();
     setOpen(false);
     action();
   };
 
-  return (
-    <div
-      className="app-menu"
-      ref={rootRef}
-      onMouseEnter={clearLeaveTimer}
-      onMouseLeave={scheduleClose}
-    >
-      <button
-        className={`app-menu-trigger${open ? " open" : ""}`}
-        onClick={() => {
-          clearLeaveTimer();
-          setOpen((value) => !value);
-        }}
-        title="菜单"
-        aria-haspopup="menu"
-        aria-expanded={open}
-      >
-        ☰
-      </button>
-      {open && (
-        <div className="app-menu-popover" role="menu">
+  const popover = open
+    ? createPortal(
+        <div
+          ref={popoverRef}
+          className="app-menu-popover"
+          role="menu"
+          style={{ left: position?.left ?? 0, top: position?.top ?? 0 }}
+          onMouseEnter={clearLeaveTimer}
+          onMouseLeave={scheduleClose}
+        >
           <div className="app-menu-label">账户</div>
           {accounts.map((account) => {
             const active = account.id === activeAccountId;
@@ -107,9 +125,36 @@ function AppMenu({
           <button className="app-menu-item" onClick={() => run(onSearch)}>
             <span className="app-menu-name">搜索</span>
           </button>
-        </div>
-      )}
-    </div>
+        </div>,
+        document.querySelector(".app-shell") ?? document.body,
+      )
+    : null;
+
+  return (
+    <>
+      {popover}
+      <div
+        className="app-menu"
+        ref={rootRef}
+        onMouseEnter={clearLeaveTimer}
+        onMouseLeave={scheduleClose}
+      >
+        <button
+          ref={triggerRef}
+          className={`app-menu-trigger${open ? " open" : ""}`}
+          onClick={() => {
+            clearLeaveTimer();
+            setPosition(null);
+            setOpen((value) => !value);
+          }}
+          title="菜单"
+          aria-haspopup="menu"
+          aria-expanded={open}
+        >
+          ☰
+        </button>
+      </div>
+    </>
   );
 }
 

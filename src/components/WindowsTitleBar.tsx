@@ -1,0 +1,66 @@
+import { memo, useCallback, useEffect, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+
+/**
+ * Windows-only title bar. Native decorations are disabled in
+ * `tauri.windows.conf.json` so the client area reaches the window edge with no
+ * separator line, matching the macOS Overlay title bar. This bar supplies the
+ * drag region and the three window controls that decorations would normally
+ * provide.
+ */
+function WindowsTitleBar() {
+  const [maximized, setMaximized] = useState(false);
+
+  useEffect(() => {
+    const win = getCurrentWindow();
+    let alive = true;
+    void win.isMaximized().then((value) => {
+      if (alive) setMaximized(value);
+    });
+    let unlistenResize: (() => void) | null = null;
+    void win.onResized(() => {
+      void win.isMaximized().then((value) => {
+        if (alive) setMaximized(value);
+      });
+    }).then((unlisten) => {
+      if (alive) unlistenResize = unlisten;
+      else unlisten();
+    });
+    return () => {
+      alive = false;
+      unlistenResize?.();
+    };
+  }, []);
+
+  const minimize = useCallback(() => void getCurrentWindow().minimize(), []);
+  const toggle = useCallback(() => {
+    void getCurrentWindow().toggleMaximize();
+  }, []);
+  const close = useCallback(() => void getCurrentWindow().close(), []);
+
+  return (
+    <div className="win-titlebar">
+      <div className="win-titlebar-drag" data-tauri-drag-region onDoubleClick={toggle} />
+      <div className="win-titlebar-controls">
+        <button className="win-titlebar-btn" onClick={minimize} title="最小化" aria-label="最小化">
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h8" /></svg>
+        </button>
+        <button className="win-titlebar-btn" onClick={toggle} title={maximized ? "还原" : "最大化"} aria-label={maximized ? "还原" : "最大化"}>
+          {maximized ? (
+            <svg viewBox="0 0 12 12" aria-hidden="true">
+              <path d="M4 1.5h6.5v6.5" />
+              <path d="M1.5 4h6.5v6.5H1.5z" />
+            </svg>
+          ) : (
+            <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1.5 1.5h9v9h-9z" /></svg>
+          )}
+        </button>
+        <button className="win-titlebar-btn close" onClick={close} title="关闭" aria-label="关闭">
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" /></svg>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export default memo(WindowsTitleBar);

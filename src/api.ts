@@ -17,6 +17,7 @@ export const api = {
   saveSettings: (settings: AppSettings) => invoke<void>("save_settings", { settings }),
   getFonts: () => invoke<string[]>("get_fonts"),
   isPortable: () => invoke<boolean>("is_portable"),
+  isWindows: () => invoke<boolean>("is_windows"),
   /**
    * Dock badge (macOS) / taskbar star overlay (Windows).
    * `alert` only affects Windows, where the star means "new articles you have
