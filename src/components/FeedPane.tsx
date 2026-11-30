@@ -41,6 +41,7 @@ function FeedPane({
   syncSlot,
 }: Props) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [scrolled, setScrolled] = useState(false);
   const [failedIcons, setFailedIcons] = useState<Set<string>>(new Set());
   const [resolvedIcons, setResolvedIcons] = useState<Record<string, string>>({});
   const attemptedIcons = useRef<Set<string>>(new Set());
@@ -156,8 +157,15 @@ function FeedPane({
       }}
     >
       {syncSlot && <div className="feed-sync-float">{syncSlot}</div>}
-      <div className="scroll">
-        {menuSlot && <div className="feed-menu-slot">{menuSlot}</div>}
+      {menuSlot && (
+        <div className={`feed-head${scrolled ? " frosted" : ""}`}>
+          <div className="feed-menu-slot">{menuSlot}</div>
+        </div>
+      )}
+      <div
+        className="scroll"
+        onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 1)}
+      >
         <div
           className={`feed-row${sameScope(scope, { type: "all" }) ? " selected" : ""}`}
           onClick={() => onScope({ type: "all" })}

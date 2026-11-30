@@ -15,7 +15,6 @@ import ReadingPane from "./components/ReadingPane";
 import SearchDialog from "./components/SearchDialog";
 import SettingsDialog from "./components/SettingsDialog";
 import type {
-  AccountKind,
   AppData,
   AppSettings,
   Article,
@@ -45,13 +44,6 @@ interface SyncState {
   current: string;
   articles: number;
   errors: string[];
-}
-
-/// Short label for the account kind shown in the account switcher.
-function accountKindLabel(kind: AccountKind): string {
-  if (kind === "Local") return "本地";
-  if (kind === "FreshRSS") return "FreshRSS";
-  return "Google Reader";
 }
 
 export default function App() {
@@ -248,17 +240,6 @@ export default function App() {
     () => accountArticles.reduce((n, a) => (a.is_read ? n : n + 1), 0),
     [accountArticles],
   );
-
-  // Unread counts for every account, so the switcher can show where the
-  // unread articles actually are.
-  const unreadByAccount = useMemo(() => {
-    const map = new Map<number, number>();
-    for (const article of data?.articles ?? []) {
-      if (article.is_read) continue;
-      map.set(article.account_id, (map.get(article.account_id) ?? 0) + 1);
-    }
-    return map;
-  }, [data?.articles]);
 
   /**
    * Windows taskbar star, kept per account: a sync only ever runs for the
@@ -1008,8 +989,6 @@ export default function App() {
             <AppMenu
               accounts={data.accounts}
               activeAccountId={activeAccount?.id ?? null}
-              unreadByAccount={unreadByAccount}
-              accountKindLabel={accountKindLabel}
               onSwitchAccount={(id) => void switchToAccount(id)}
               onSettings={() => setDialog("settings")}
               onAddFeed={openAddFeed}
