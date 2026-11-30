@@ -351,7 +351,11 @@ fn serialize(node: &Node, out: &mut String, depth: usize) {
                     k.as_str(),
                     "href" | "src" | "srcset" | "class" | "id" | "alt" | "title" | "width"
                         | "height" | "style" | "data-src" | "data-original"
-                        | "data-lazy-src" | "data-echo"
+                        | "data-lazy-src" | "data-echo" | "data-srcset" | "data-file"
+                        | "data-url"
+                        // Discuz (Chiphell et al.) keeps the real image in
+                        // `file`/`zoomfile` while `src` is a shared none.gif.
+                        | "file" | "zoomfile"
                 ) {
                     out.push(' ');
                     out.push_str(k);
@@ -525,5 +529,21 @@ mod real_page_check {
         assert!(text.contains("七月底看到了九寨沟"), "post body missing");
         assert!(!text.contains("设为首页"), "top nav leaked");
         assert!(!text.contains("收藏本站"), "top nav leaked");
+    }
+
+    #[test]
+    fn chiphell_forum_image_urls_survive_extraction() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/data/fixtures/chiphell_page.html");
+        let Ok(html) = std::fs::read_to_string(path) else { return; };
+        let body = extract(&html);
+        assert!(
+            body.contains("file=\"https://static.chiphell.com/forum/"),
+            "forum image URL was dropped: {}",
+            &body[..body.len().min(400)]
+        );
+        assert!(
+            body.contains("zoomfile=\"https://static.chiphell.com/forum/"),
+            "zoomfile was dropped"
+        );
     }
 }

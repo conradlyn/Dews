@@ -35,6 +35,18 @@ fn srcset_re() -> &'static Regex {
     })
 }
 
+/// Alternate URL attributes must not survive inlining: the renderer would
+/// otherwise promote `file`/`zoomfile` over the embedded data URL.
+fn alt_source_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)\s(?:data-src|data-original|data-lazy-src|data-echo|data-srcset|data-file|data-url|file|zoomfile)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)"#,
+        )
+        .unwrap()
+    })
+}
+
 fn unescape(s: &str) -> String {
     s.replace("&amp;", "&")
         .replace("&quot;", "\"")
@@ -60,22 +72,47 @@ fn attr(tag: &str, name: &str) -> Option<String> {
 
 fn is_placeholder(value: &str) -> bool {
     let v = value.to_ascii_lowercase();
-    v.starts_with("data:image/") && value.len() < 512
+    if v.starts_with("data:image/") && value.len() < 512 {
+        return true;
+    }
+    // Discuz forums (Chiphell and friends) put `static/image/common/none.gif`
+    // in `src` and keep the real attachment in `file`/`zoomfile`. Treat the
+    // well-known blank assets as placeholders so the real URL wins.
+    let path = v.split(['?', '#']).next().unwrap_or("");
+    let name = path.rsplit('/').next().unwrap_or("");
+    matches!(
+        name,
+        "blank.gif"
+            | "blank.jpg"
+            | "loading.gif"
+            | "placeholder.gif"
+            | "pixel.gif"
+            | "space.gif"
+            | "transparent.gif"
+    ) || name.starts_with("none.")
 }
 
 /// Pick the best image URL from an <img> tag, including common lazy-loading
 /// attributes. Returns the resolved absolute URL.
 fn image_url(tag: &str, page_url: &str) -> Option<String> {
-    let src = attr(tag, "src").filter(|s| !s.is_empty());
-    let lazy = ["data-src", "data-original", "data-lazy-src", "data-echo"]
-        .iter()
-        .find_map(|name| attr(tag, name).filter(|s| !s.is_empty()));
+    let src = attr(tag, "src").filter(|s| !s.is_empty() && !is_placeholder(s));
+    let lazy = [
+        "data-src",
+        "data-original",
+        "data-lazy-src",
+        "data-echo",
+        "file",
+        "zoomfile",
+        "data-file",
+        "data-url",
+    ]
+    .iter()
+    .find_map(|name| attr(tag, name).filter(|s| !s.is_empty() && !is_placeholder(s)));
 
-    let prefer_lazy = lazy.is_some() && src.as_deref().is_none_or(is_placeholder);
-    let mut candidate = if prefer_lazy {
-        lazy.unwrap()
-    } else if let Some(s) = src {
+    let mut candidate = if let Some(s) = src {
         s
+    } else if let Some(l) = lazy {
+        l
     } else {
         // srcset: "small.jpg 320w, large.jpg 800w" -> first URL
         let srcset = attr(tag, "srcset")?;
@@ -195,8 +232,10 @@ fn rewrite_tag(tag: &str, data_url: &str) -> String {
         let head = tag.trim_end_matches('>').trim_end();
         format!("{head} {replacement}>")
     };
-    // srcset would make the browser fetch the remote copy again.
-    out = srcset_re().replace(&out, "").into_owned();
+    // srcset and forum-specific URL attributes would make the browser fetch
+    // the remote copy again (and could override the inlined data URL).
+    out = srcset_re().replace_all(&out, "").into_owned();
+    out = alt_source_re().replace_all(&out, "").into_owned();
     out
 }
 
@@ -257,6 +296,23 @@ mod tests {
     }
 
     #[test]
+    fn picks_discuz_file_over_none_gif_placeholder() {
+        let tag = r#"<img id="aimg_1" src="static/image/common/none.gif" zoomfile="https://static.chiphell.com/forum/a.jpg" file="https://static.chiphell.com/forum/a.jpg" class="zoom">"#;
+        let url = image_url(tag, "https://www.chiphell.com/thread-1-1.html").unwrap();
+        assert_eq!(url, "https://static.chiphell.com/forum/a.jpg");
+    }
+
+    #[test]
+    fn strips_forum_url_attributes_when_inlining() {
+        let tag = r#"<img src="none.gif" file="https://static.chiphell.com/a.jpg" zoomfile="https://static.chiphell.com/a.jpg" alt="x">"#;
+        let out = rewrite_tag(tag, "data:image/jpeg;base64,QUJD");
+        assert!(out.contains("src=\"data:image/jpeg;base64,QUJD\""));
+        assert!(!out.contains("file="));
+        assert!(!out.contains("zoomfile="));
+        assert!(out.contains("alt=\"x\""));
+    }
+
+    #[test]
     fn skips_non_http_sources() {
         assert_eq!(image_url(r#"<img src="javascript:alert(1)">"#, "https://example.com/a"), None);
         assert_eq!(image_url(r#"<img src="data:image/png;base64,AAAA">"#, "https://example.com/a"), None);
@@ -307,6 +363,47 @@ mod tests {
         let out = embed_images(&reqwest::Client::new(), &page, &html).await;
         assert!(out.contains("data:image/png;base64,"), "got: {out}");
         assert!(out.contains("alt=\"p\""));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn discuz_attachment_survives_extract_inline_and_render() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 8192];
+            socket.read(&mut buf).await.unwrap();
+            let png = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4];
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                png.len()
+            );
+            socket.write_all(head.as_bytes()).await.unwrap();
+            socket.write_all(&png).await.unwrap();
+        });
+        let page = format!("http://127.0.0.1:{port}/thread/1.html");
+        let prose = "这是一段足够长的正文内容，用来让文本密度评分选中这个帖子正文块，验证图片地址在提取后被正确保留。".repeat(3);
+        let html = format!(
+            r#"<html><body><div class="post"><td class="t_f" id="postmessage_1"><img src="static/image/common/none.gif" file="http://127.0.0.1:{port}/a.png" zoomfile="http://127.0.0.1:{port}/a.png" alt="a"><p>{prose}</p></td></div></body></html>"#
+        );
+
+        let extracted = crate::data::fulltext::extract(&html);
+        let body = embed_images(&reqwest::Client::new(), &page, &extracted).await;
+        let rendered = crate::data::article_html::render(
+            Some(&body),
+            Some(&page),
+            false,
+            16,
+            None,
+            crate::data::article_html::ReadingStyle::default(),
+        );
+        assert!(rendered.contains("data:image/png;base64,"), "got: {rendered}");
+        assert!(!rendered.contains("none.gif"));
+        assert!(!rendered.contains("zoomfile="));
         server.await.unwrap();
     }
 }

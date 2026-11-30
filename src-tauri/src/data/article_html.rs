@@ -392,8 +392,30 @@ fn img_tag_re() -> &'static Regex {
 fn img_attr_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r#"(?i)\b(src|data-src|data-lazy-src|data-original|srcset|data-srcset)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#).unwrap()
+        Regex::new(r#"(?i)\b(data-src|data-lazy-src|data-original|data-srcset|data-file|data-url|srcset|src|file|zoomfile)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#).unwrap()
     })
+}
+
+/// Discuz (Chiphell) blank image used in `src` while the real attachment is
+/// in `file`/`zoomfile`. Never pick it over the real URL.
+fn is_blank_placeholder(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    let path = lower.split(['?', '#']).next().unwrap_or("");
+    let name = path.rsplit('/').next().unwrap_or("");
+    matches!(
+        name,
+        "blank.gif"
+            | "blank.jpg"
+            | "loading.gif"
+            | "placeholder.gif"
+            | "pixel.gif"
+            | "space.gif"
+            | "transparent.gif"
+    ) || name.starts_with("none.")
+}
+
+fn is_tracking_pixel(value: &str) -> bool {
+    value.starts_with("data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP")
 }
 
 fn whitespace_re() -> &'static Regex {
@@ -431,7 +453,27 @@ fn normalize_img_tag(tag: &str) -> String {
             .find_map(|n| attrs.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone()))
             .filter(|v| !v.trim().is_empty())
     };
-    let src = get(&["data-src", "data-lazy-src", "data-original", "src"]);
+    // An already-inlined data URL is authoritative: forum `file`/`zoomfile`
+    // attributes must never replace it with a hotlinked remote copy.
+    let src = match get(&["src"]) {
+        Some(value)
+            if value.trim().to_ascii_lowercase().starts_with("data:")
+                && !is_tracking_pixel(&value) =>
+        {
+            Some(value)
+        }
+        _ => get(&[
+            "data-src",
+            "data-lazy-src",
+            "data-original",
+            "file",
+            "zoomfile",
+            "data-file",
+            "data-url",
+            "src",
+        ])
+        .filter(|value| !is_tracking_pixel(value) && !is_blank_placeholder(value)),
+    };
 
     // Rebuild the tag without any src/srcset/lazy attributes, then add back a
     // single clean, upgraded `src`. Regex replacement is case-insensitive.
@@ -446,13 +488,14 @@ fn normalize_img_tag(tag: &str) -> String {
         Some(url) => {
             let upgraded = upgrade_scheme(&url);
             // Drop 1x1 tracking GIFs entirely (Reeder behaviour).
-            if upgraded.starts_with("data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP") {
+            if is_tracking_pixel(&upgraded) {
                 return String::new();
             }
             let insert_at = out.rfind('/').filter(|i| out[*i..].starts_with("/>")).unwrap_or(out.len() - 1);
             out.insert_str(insert_at, &format!(" src=\"{}\"", upgraded.replace('"', "&quot;")));
             out
         }
+        None if get(&["src"]).is_some_and(|v| is_tracking_pixel(&v)) => String::new(),
         None => out,
     }
 }
@@ -647,6 +690,23 @@ mod tests {
         assert!(!out.contains("data-lazy-src"));
         // the 1x1 placeholder GIF is removed entirely
         assert!(!out.contains("R0lGODlhAQABAIAAAAAAAP"));
+    }
+
+    #[test]
+    fn promotes_discuz_file_and_keeps_inlined_data_url() {
+        let forum = r#"<article><img src="static/image/common/none.gif" file="https://static.chiphell.com/forum/a.jpg" zoomfile="https://static.chiphell.com/forum/a.jpg" alt="a"></article>"#;
+        let out = render(Some(forum), None, false, 18, None, ReadingStyle::default());
+        assert!(out.contains("src=\"https://static.chiphell.com/forum/a.jpg\""), "got: {out}");
+        assert!(!out.contains("none.gif"));
+        assert!(!out.contains("file="));
+        assert!(!out.contains("zoomfile="));
+
+        // Already-inlined content (possibly written by an earlier build) must
+        // not be replaced by the hotlinkable forum URL.
+        let inlined = r#"<article><img src="data:image/jpeg;base64,QUJD" file="https://static.chiphell.com/forum/a.jpg" alt="a"></article>"#;
+        let out = render(Some(inlined), None, false, 18, None, ReadingStyle::default());
+        assert!(out.contains("src=\"data:image/jpeg;base64,QUJD\""));
+        assert!(!out.contains("static.chiphell.com"));
     }
 
     #[test]
