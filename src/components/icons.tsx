@@ -73,12 +73,14 @@ export default function Icon({ name, size = 13, className }: Props) {
         </svg>
       );
     case "sync":
+      // Clockwise refresh: the arrow heads follow the same direction as the
+      // `icon-spin` rotation applied while syncing.
       return (
         <svg {...base}>
-          <path d="M20 11a8 8 0 0 0-14.3-4.5L3 9" />
-          <path d="M3 4v5h5" />
-          <path d="M4 13a8 8 0 0 0 14.3 4.5L21 15" />
-          <path d="M21 20v-5h-5" />
+          <path d="M4 11a8 8 0 0 1 14.3-4.5L21 9" />
+          <path d="M21 4v5h-5" />
+          <path d="M20 13a8 8 0 0 1-14.3 4.5L3 15" />
+          <path d="M3 20v-5h5" />
         </svg>
       );
     case "account":
