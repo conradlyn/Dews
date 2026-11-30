@@ -108,7 +108,7 @@ function ArticleList({
             <article
               key={`${scopeKey}:${article.id}`}
               className={`article-row${article.is_read ? " read" : ""}${selectedId === article.id ? " selected" : ""}${largeThumb ? " thumb-large" : ""}`}
-              style={{ animationDelay: `${Math.min(index, 10) * 12}ms` }}
+              style={{ animationDelay: `${Math.min(index, 9) * 22}ms` }}
               onClick={() => onSelect(article.id)}
             >
               {showThumb ? (
