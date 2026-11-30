@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { check as checkForUpdate } from "@tauri-apps/plugin-updater";
 import type { Update } from "@tauri-apps/plugin-updater";
 import { api } from "./api";
@@ -95,6 +96,25 @@ export default function App() {
   const rafRef = useRef<number | null>(null);
   const [dragging, setDragging] = useState<"feed" | "article" | null>(null);
   const toastTimer = useRef<number | null>(null);
+
+  // Keep the native title bar in step with the reading theme. Without this,
+  // Windows keeps its own light caption above a dark window and the panes no
+  // longer read as one surface.
+  const darkTheme = data?.settings.dark_theme ?? null;
+  useEffect(() => {
+    if (darkTheme === null) return;
+    const win = getCurrentWindow();
+    void win.setTheme(darkTheme ? "dark" : "light").catch(() => {
+      // Non-Windows hosts may not support per-window themes; the app theme
+      // still applies to the whole client area.
+    });
+    void win
+      .setBackgroundColor(darkTheme ? "#1b2129" : "#fbfcfd")
+      .catch(() => {
+        // The webview paints its own background; this only covers the native
+        // frame while loading, so a rejection here is not user-visible.
+      });
+  }, [darkTheme]);
 
   const notify = useCallback((text: string, error = false) => {
     setToast({ text, error });
