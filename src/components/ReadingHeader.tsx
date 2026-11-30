@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, useLayoutEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import type { AppSettings, Article } from "../types";
 
@@ -35,15 +35,52 @@ function ReadingHeader({
       })
     : "";
 
+  const titleRef = useRef<HTMLHeadingElement | null>(null);
+  const [wrapped, setWrapped] = useState(false);
+
+  // Measure the title against the full header width, independent of the
+  // current grid layout, so the wrapped mode cannot oscillate. When the
+  // title needs more than one line it gets the left column to itself, while
+  // source/date move above the action buttons on the right.
+  useLayoutEffect(() => {
+    const head = containerRef?.current;
+    const title = titleRef.current;
+    if (!head || !title) return;
+    const measure = () => {
+      const style = getComputedStyle(head);
+      const available =
+        head.clientWidth -
+        parseFloat(style.paddingLeft) -
+        parseFloat(style.paddingRight);
+      const previous = title.style.whiteSpace;
+      title.style.whiteSpace = "nowrap";
+      const needed = title.scrollWidth;
+      title.style.whiteSpace = previous;
+      setWrapped(needed > available + 1);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(head);
+    return () => observer.disconnect();
+  }, [
+    containerRef,
+    article?.id,
+    article?.title,
+    settings.reading_title_font_size,
+    settings.reading_title_font_family,
+    settings.reading_title_bold,
+  ]);
+
   return (
     <div
       key={article?.id ?? "empty"}
       ref={containerRef}
-      className={`reading-head${scrolled ? " frosted" : ""}`}
+      className={`reading-head${wrapped ? " wrapped" : ""}${scrolled ? " frosted" : ""}`}
     >
       {article ? (
         <>
           <h2
+            ref={titleRef}
             style={{
               fontFamily: `"${settings.reading_title_font_family}", "Microsoft YaHei", sans-serif`,
               fontSize: settings.reading_title_font_size,
@@ -56,31 +93,31 @@ function ReadingHeader({
             <span>{feedTitle}</span>
             {date && <span>· {date}</span>}
             {article.author && <span>· {article.author}</span>}
-            <div className="reading-actions">
-              <button
-                className="tool-btn reading-action"
-                disabled={fetching || !article.link}
-                onClick={() => onFetchFullText(article)}
-                title={article.link ? "抓取原文网页并提取正文" : "这篇文章没有原文链接"}
-              >
-                {fetching ? "获取中…" : "↧ 获取全文"}
-              </button>
-              <button
-                className={`tool-btn reading-action${article.is_starred ? " on" : ""}`}
-                onClick={() => onToggleStar(article)}
-                title={article.is_starred ? "取消星标" : "加星标"}
-              >
-                {article.is_starred ? "★ 已星标" : "☆ 星标"}
-              </button>
-              <button
-                className="tool-btn reading-action"
-                disabled={!article.link}
-                onClick={() => article.link && onOpenOriginal(article.link)}
-                title="在浏览器中打开原文"
-              >
-                打开原文 ↗
-              </button>
-            </div>
+          </div>
+          <div className="reading-actions">
+            <button
+              className="tool-btn reading-action"
+              disabled={fetching || !article.link}
+              onClick={() => onFetchFullText(article)}
+              title={article.link ? "抓取原文网页并提取正文" : "这篇文章没有原文链接"}
+            >
+              {fetching ? "获取中…" : "↧ 获取全文"}
+            </button>
+            <button
+              className={`tool-btn reading-action${article.is_starred ? " on" : ""}`}
+              onClick={() => onToggleStar(article)}
+              title={article.is_starred ? "取消星标" : "加星标"}
+            >
+              {article.is_starred ? "★ 已星标" : "☆ 星标"}
+            </button>
+            <button
+              className="tool-btn reading-action"
+              disabled={!article.link}
+              onClick={() => article.link && onOpenOriginal(article.link)}
+              title="在浏览器中打开原文"
+            >
+              打开原文 ↗
+            </button>
           </div>
         </>
       ) : (

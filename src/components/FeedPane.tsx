@@ -156,11 +156,13 @@ function FeedPane({
         fontSize: settings.feed_font_size,
       }}
     >
-      {syncSlot && <div className="feed-sync-float">{syncSlot}</div>}
-      {menuSlot && (
+      {(menuSlot || syncSlot) && (
         <div className={`feed-head${scrolled ? " frosted" : ""}`}>
           <div className="feed-menu-slot" data-tauri-drag-region>
-            {menuSlot}
+            <div className="feed-head-actions">
+              {menuSlot}
+              {syncSlot}
+            </div>
           </div>
         </div>
       )}
