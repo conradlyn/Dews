@@ -1404,3 +1404,34 @@ body.splitter-idle .splitter { cursor: default !important; }
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* Windows title bar brand block: left side tinted with the feed column
+   colour, right side keeps the neutral background. Windows only. */
+.win-titlebar-brand {
+  flex: 0 0 var(--feed-width, 266px);
+  width: var(--feed-width, 266px);
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 12px;
+  background: var(--feed-bg);
+  color: var(--fg);
+  border-right: 1px solid var(--border-soft);
+  user-select: none;
+  cursor: default;
+}
+.win-titlebar-logo {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+}
+.win-titlebar-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
