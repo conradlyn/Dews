@@ -1418,9 +1418,23 @@ body.splitter-idle .splitter { cursor: default !important; }
   padding: 0 12px;
   background: var(--feed-bg);
   color: var(--fg);
-  border-right: 1px solid var(--border-soft);
   user-select: none;
   cursor: default;
+}
+/* Hairlines that continue the two workspace splitters up to the very top of
+   the window, so the title bar and the panes read as one unbroken surface. */
+.win-titlebar-sep {
+  flex: 0 0 1px;
+  width: 1px;
+  height: 100%;
+  background: var(--border-soft);
+  box-shadow: 2px 0 5px var(--splitter-shadow);
+}
+.win-titlebar-article {
+  flex: 0 0 var(--article-width, 404px);
+  width: var(--article-width, 404px);
+  min-width: 0;
+  height: 100%;
 }
 .win-titlebar-logo {
   width: 15px;

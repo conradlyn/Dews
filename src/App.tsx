@@ -86,7 +86,10 @@ export default function App() {
   };
   const dragRef = useRef<DragState | null>(null);
   const dragWidthRef = useRef<number | null>(null);
-  const workspaceRef = useRef<HTMLDivElement | null>(null);
+  // Column widths are written to the shell (the common ancestor of the title
+  // bar and the panes) so the Windows title bar brand tint tracks the feed
+  // column while it is being resized, not just after the drop.
+  const shellRef = useRef<HTMLDivElement | null>(null);
   const rafRef = useRef<number | null>(null);
   const [dragging, setDragging] = useState<"feed" | "article" | null>(null);
   const toastTimer = useRef<number | null>(null);
@@ -512,7 +515,7 @@ export default function App() {
     const width = dragWidthRef.current;
     if (width !== null) {
       const prop = current.which === "feed" ? "--feed-width" : "--article-width";
-      workspaceRef.current?.style.setProperty(prop, `${width}px`);
+      shellRef.current?.style.setProperty(prop, `${width}px`);
       if (current.which === "feed") patchSettings({ feed_column_width: width });
       else patchSettings({ article_column_width: width });
     }
@@ -554,7 +557,7 @@ export default function App() {
         const active = dragRef.current;
         if (w !== null && active) {
           const prop = active.which === "feed" ? "--feed-width" : "--article-width";
-          workspaceRef.current?.style.setProperty(prop, `${w}px`);
+          shellRef.current?.style.setProperty(prop, `${w}px`);
         }
       });
     };
@@ -981,9 +984,9 @@ export default function App() {
   } as CSSProperties;
 
   return (
-    <div className={shellClass} style={workspaceStyle}>
+    <div className={shellClass} style={workspaceStyle} ref={shellRef}>
       {isWindows && <WindowsTitleBar />}
-      <div className="workspace" ref={workspaceRef}>
+      <div className="workspace">
         <FeedPane
           feeds={accountFeeds}
           groups={accountGroups}

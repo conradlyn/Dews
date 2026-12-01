@@ -52,6 +52,16 @@ function WindowsTitleBar() {
         <img className="win-titlebar-logo" src="/dews-icon.png" alt="" />
         <span className="win-titlebar-name">Dews</span>
       </div>
+      {/* Two hairlines mirror the workspace splitters so the column divisions
+          run unbroken from the title bar down through the panes. Both follow
+          the same CSS width variables that the splitter drag updates. */}
+      <div className="win-titlebar-sep" />
+      <div
+        className="win-titlebar-article"
+        data-tauri-drag-region
+        onDoubleClick={toggle}
+      />
+      <div className="win-titlebar-sep" />
       <div className="win-titlebar-drag" data-tauri-drag-region onDoubleClick={toggle} />
       <div className="win-titlebar-controls">
         <button className="win-titlebar-btn" onClick={minimize} title="最小化" aria-label="最小化">
