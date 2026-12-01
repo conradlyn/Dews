@@ -481,6 +481,20 @@ button:hover:not(:disabled) svg { color: var(--icon-hover); }
   align-items: stretch;
   background: var(--bg);
 }
+/* Windows only: float the bar over the workspace instead of pushing it down,
+   mirroring macOS' native Overlay title bar. Panes now start at the window's
+   top edge, so scrolling rows pass underneath the glass. */
+.app-shell.win-overlay { position: relative; }
+.win-overlay .win-titlebar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 20;
+  /* Transparent so each segment's own frosted background samples the panes
+     scrolling behind it; an opaque bar here would blur only its own colour. */
+  background: transparent;
+}
 .win-titlebar-drag {
   flex: 1;
   min-width: 0;
@@ -851,11 +865,11 @@ body.splitter-idle .splitter { cursor: default !important; }
 
 /* Switching scope or article briefly rises the new content into place. */
 @keyframes row-rise {
-  from { opacity: 0; transform: translateY(10px); }
+  from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: translateY(0); }
 }
 .article-row {
-  animation: row-rise 0.48s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: row-rise 0.72s cubic-bezier(0.25, 0.8, 0.25, 1) both;
 }
 @media (prefers-reduced-motion: reduce) {
   .article-row, .reading-head, .reading-frame { animation: none; }
@@ -979,7 +993,7 @@ body.splitter-idle .splitter { cursor: default !important; }
   row-gap: 8px;
   background: var(--bg);
   transition: background-color 0.22s ease;
-  animation: pane-in 0.52s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: pane-in 0.78s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 .reading-head.frosted {
   background: var(--glass-reading-bg);
@@ -1042,7 +1056,7 @@ body.splitter-idle .splitter { cursor: default !important; }
   width: 100%;
   border: 0;
   background: var(--bg);
-  animation: pane-in 0.52s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: pane-in 0.78s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 .reading-loading {
   flex: 1;
@@ -1296,7 +1310,7 @@ body.splitter-idle .splitter { cursor: default !important; }
   to { opacity: 1; transform: translateY(0); }
 }
 @keyframes pane-in {
-  from { opacity: 0; transform: translateY(8px); }
+  from { opacity: 0; transform: translateY(7px); }
   to { opacity: 1; transform: translateY(0); }
 }
 @keyframes loading-pulse {
@@ -1416,7 +1430,8 @@ body.splitter-idle .splitter { cursor: default !important; }
   align-items: center;
   gap: 7px;
   padding: 0 12px;
-  background: var(--feed-bg);
+  background: transparent;
+  transition: background-color 0.22s ease;
   color: var(--fg);
   user-select: none;
   cursor: default;
@@ -1435,6 +1450,25 @@ body.splitter-idle .splitter { cursor: default !important; }
   width: var(--article-width, 404px);
   min-width: 0;
   height: 100%;
+  background: transparent;
+  transition: background-color 0.22s ease;
+}
+/* Overlay mode: the bar itself paints nothing. Its three column regions are
+   windows onto the same glass the headers below use, so scrolling rows pass
+   under the title bar with a single, continuous frosted layer. The headers
+   grow 30px taller and push their controls below the bar, but their frosted
+   surface still starts at the window's top edge. The reading header already
+   reserves 30px on both platforms, so it needs no adjustment. */
+.win-overlay .feed-head {
+  height: calc(var(--feed-head-height) + 30px);
+  padding-top: 30px;
+}
+.win-overlay .feed-pane > .scroll {
+  padding-top: calc(var(--feed-head-height) + 30px);
+}
+.win-overlay .pane-head {
+  height: calc(var(--head-height) + 30px);
+  padding-top: 48px;
 }
 .win-titlebar-logo {
   width: 15px;

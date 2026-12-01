@@ -977,7 +977,7 @@ export default function App() {
   const activeAccount = data.accounts.find((a) => a.is_active) ?? null;
   const activeGroups = data.groups.filter((g) => g.account_id === activeAccount?.id);
   const compactButtons = settings.button_style === "icon";
-  const shellClass = `app-shell${settings.dark_theme ? " dark" : ""}`;
+  const shellClass = `app-shell${settings.dark_theme ? " dark" : ""}${isWindows ? " win-overlay" : ""}`;
   const workspaceStyle = {
     "--feed-width": `${settings.feed_column_width}px`,
     "--article-width": `${settings.article_column_width}px`,

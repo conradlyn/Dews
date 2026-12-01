@@ -8,9 +8,11 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
  * drag region and the three window controls that decorations would normally
  * provide.
  *
- * The left brand block is tinted with the feed column colour, so the caption's
- * left half matches the subscription pane underneath while the right half
- * stays on the neutral background shared by the list and reading panes.
+ * The bar floats above the workspace (see `.win-overlay` in styles.css) and is
+ * deliberately transparent: each column's header below paints its own frosted
+ * glass, so scrolling content passes under the bar through a single layer of
+ * glass. The hairlines line up with the workspace splitters. macOS is
+ * untouched.
  */
 function WindowsTitleBar() {
   const [maximized, setMaximized] = useState(false);
