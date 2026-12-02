@@ -590,10 +590,25 @@ button:hover:not(:disabled) svg { color: var(--icon-hover); }
   width: 1px;
   cursor: col-resize;
   background: var(--border-soft);
-  /* Shadow falls onto the pane on the right; the line itself stays hair-thin. */
-  box-shadow: 2px 0 5px var(--splitter-shadow);
+  /* Above the Windows overlay title bar (z-index 20) so the line and its
+     hover highlight run unbroken from the very top of the window to the
+     bottom. Mac has no floating bar; the same stacking is harmless there. */
   position: relative;
-  z-index: 2;
+  z-index: 21;
+}
+/* Soft shadow radiating from the middle of the line, fading out toward both
+   ends. A box-shadow runs the full height at one width, so use a pseudo
+   element with a radial gradient instead: widest at mid-height, gone at the
+   top and bottom, and still only a few pixels across at its widest. */
+.splitter::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 1px;
+  width: 6px;
+  background: radial-gradient(ellipse 6px 50% at 0 50%, var(--splitter-shadow), transparent 100%);
+  pointer-events: none;
 }
 /* Invisible hit area so the 1px hairline is still easy to grab. */
 .splitter::after {
@@ -603,7 +618,6 @@ button:hover:not(:disabled) svg { color: var(--icon-hover); }
 }
 .splitter:hover, .splitter.dragging {
   background: var(--accent);
-  box-shadow: 2px 0 7px var(--splitter-shadow);
 }
 /* Right after a drag ends, keep the pointer a normal arrow until the user
    actually moves the mouse again; only then show the col-resize affordance. */
@@ -1476,7 +1490,8 @@ body.splitter-idle .splitter { cursor: default !important; }
   width: 1px;
   height: 100%;
   background: var(--border-soft);
-  box-shadow: 2px 0 5px var(--splitter-shadow);
+  /* No box-shadow here: the splitter's radial shadow already extends up over
+     the title bar, and a uniform shadow would break the end-to-end fade. */
 }
 .win-titlebar-article {
   flex: 0 0 var(--article-width, 404px);
