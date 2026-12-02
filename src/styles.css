@@ -1545,3 +1545,33 @@ body.splitter-idle .splitter { cursor: default !important; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* Entrance timing on macOS: WKWebView renders ease-out curves more briskly
+   than Windows' WebView2, so the shared 0.72s/0.78s reads as "too fast" there.
+   Compensate only on the non-Windows shell with longer durations and a gentler
+   curve; Windows keeps its tuned values untouched. Per-row stagger stays 52ms
+   on both platforms so the cadence between rows is unchanged. */
+.app-shell:not(.win-overlay) .article-row {
+  animation: row-rise 0.96s cubic-bezier(0.32, 0.62, 0.35, 1) both;
+}
+.app-shell:not(.win-overlay) .reading-head,
+.app-shell:not(.win-overlay) .reading-frame {
+  animation: pane-in 1.02s cubic-bezier(0.32, 0.62, 0.35, 1);
+}
+/* Keep reduced-motion effective despite the higher-specificity rules above. */
+@media (prefers-reduced-motion: reduce) {
+  .app-shell:not(.win-overlay) .article-row,
+  .app-shell:not(.win-overlay) .reading-head,
+  .app-shell:not(.win-overlay) .reading-frame {
+    animation: none;
+  }
+}
+
+/* macOS feed header: match Windows' solid, opaque strip instead of frosting
+   into the scrolled tree rows. The base .feed-head is already --feed-bg, so
+   neutralising the .frosted state keeps one continuous colour at all times. */
+.app-shell:not(.win-overlay) .feed-head.frosted {
+  background: var(--feed-bg);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
