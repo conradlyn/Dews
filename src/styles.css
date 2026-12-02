@@ -839,6 +839,25 @@ body.splitter-idle .splitter { cursor: default !important; }
 @keyframes icon-spin { to { transform: rotate(360deg); } }
 .tool-btn .spinning { animation: icon-spin 1.1s linear infinite; }
 
+/* Fetch action: loading holds a grey fill, a successful fetch stays red with
+   a white glyph. The sync button keeps its spinning animation. */
+.tool-btn.reading-action.is-fetching,
+.tool-btn.reading-action.is-fetching:disabled,
+.tool-btn.reading-action.is-fetching:hover:not(:disabled) {
+  background: var(--btn-bg-hover);
+  border-color: transparent;
+  color: var(--btn-fg);
+}
+.tool-btn.reading-action.fetched,
+.tool-btn.reading-action.fetched:hover:not(:disabled),
+.tool-btn.reading-action.fetched:disabled {
+  background: var(--icon-hover);
+  border-color: transparent;
+  color: #ffffff;
+}
+.tool-btn.reading-action.fetched svg,
+.tool-btn.reading-action.fetched:hover:not(:disabled) svg { color: #ffffff; }
+
 /* Vertical scrollbars stay invisible until the pointer enters the scrollable
    area (wheel/scroll events happen there too), then fade into view. */
 .scroll,

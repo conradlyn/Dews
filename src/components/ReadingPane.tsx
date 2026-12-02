@@ -8,6 +8,7 @@ interface Props {
   feedTitle: string;
   html: string;
   fetching: boolean;
+  fullTextFetched: boolean;
   scrolled: boolean;
   onScrolledChange: (scrolled: boolean) => void;
   onFetchFullText: (article: Article) => void;
@@ -21,6 +22,7 @@ function ReadingPane({
   feedTitle,
   html,
   fetching,
+  fullTextFetched,
   scrolled,
   onScrolledChange,
   onFetchFullText,
@@ -91,6 +93,7 @@ function ReadingPane({
         settings={settings}
         feedTitle={feedTitle}
         fetching={fetching}
+        fullTextFetched={fullTextFetched}
         scrolled={scrolled}
         containerRef={headRef}
         onFetchFullText={onFetchFullText}

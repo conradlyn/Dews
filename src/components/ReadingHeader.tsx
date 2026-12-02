@@ -8,6 +8,7 @@ interface Props {
   settings: AppSettings;
   feedTitle: string;
   fetching: boolean;
+  fullTextFetched: boolean;
   scrolled: boolean;
   onFetchFullText: (article: Article) => void;
   onOpenOriginal: (url: string) => void;
@@ -20,6 +21,7 @@ function ReadingHeader({
   settings,
   feedTitle,
   fetching,
+  fullTextFetched,
   scrolled,
   onFetchFullText,
   onOpenOriginal,
@@ -97,13 +99,14 @@ function ReadingHeader({
           </div>
           <div className="reading-actions">
             <button
-              className="tool-btn reading-action"
+              className={`tool-btn reading-action${fetching ? " is-fetching" : ""}${fullTextFetched ? " fetched" : ""}`}
               disabled={fetching || !article.link}
               onClick={() => onFetchFullText(article)}
-              data-tip={article.link ? "获取全文" : "无原文链接"}
-              aria-label={article.link ? "获取全文" : "无原文链接"}
+              data-tip={!article.link ? "无原文链接" : fullTextFetched ? "已获取全文" : "获取全文"}
+              aria-label={!article.link ? "无原文链接" : fullTextFetched ? "已获取全文" : "获取全文"}
+              aria-pressed={fullTextFetched}
             >
-              <Icon name="fetch" size={16} className={fetching ? "spinning" : undefined} />
+              <Icon name="fetch" size={16} />
             </button>
             <button
               className={`tool-btn reading-action${article.is_starred ? " on" : ""}`}

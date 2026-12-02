@@ -58,6 +58,7 @@ export default function App() {
   const [toast, setToast] = useState<{ text: string; error: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [fetchingId, setFetchingId] = useState<string | null>(null);
+  const [fullTextFetchedIds, setFullTextFetchedIds] = useState<Set<string>>(new Set());
   const [syncState, setSyncState] = useState<SyncState | null>(null);
   const syncingRef = useRef(false);
   const [dialog, setDialog] = useState<Dialog>(null);
@@ -722,6 +723,7 @@ export default function App() {
       // Only apply if the user hasn't moved to another article meanwhile.
       if (selectedId === article.id) setHtml(page);
       await refresh();
+      setFullTextFetchedIds((prev) => new Set(prev).add(article.id));
       notify("已获取全文");
     } catch (e) {
       notify(String(e), true);
@@ -1063,6 +1065,7 @@ export default function App() {
           feedTitle={feedTitle}
           html={html}
           fetching={!!selected && fetchingId === selected.id}
+          fullTextFetched={!!selected && fullTextFetchedIds.has(selected.id)}
           scrolled={readingScrolled}
           onScrolledChange={setReadingScrolled}
           onFetchFullText={(a) => void fetchFullText(a)}
