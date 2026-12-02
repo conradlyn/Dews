@@ -1591,12 +1591,12 @@ body.splitter-idle .splitter { cursor: default !important; }
 .win-overlay .feed-pane > .scroll {
   padding-top: 30px;
 }
-/* Mirror the reading header: the overlay title bar occupies the first 30px,
-   so the article header keeps the normal 96px height and starts its title at
-   the same y as the reading title instead of sitting 20px lower. */
+/* The overlay title bar centres the feed icons at 15px. Start the article
+   title 6.5px from the pane top so its 17px line box centres on that same
+   15px line; the filter row still begins below the 30px title bar. */
 .win-overlay .pane-head {
   height: var(--head-height);
-  padding: 30px 12px 14px;
+  padding: 6.5px 12px 14px;
   justify-content: flex-start;
 }
 .win-titlebar-logo {
@@ -1662,19 +1662,17 @@ body.splitter-idle .splitter { cursor: default !important; }
 }
 
 /* macOS three-pane top alignment: the reading title starts 37px from the
-   window top (30px padding + centered content). Pin the feed header's first
-   button and the article list's title row 2px above that at 35px — their
-   glyph/icon ink sits lower in its box than the large reading title, so this
-   makes the three lines read as level. The feed strip grows to 76px so a 30px
-   button pinned at 35px still sits inside it, and the tree padding follows.
-   Windows is excluded: its controls live in the 30px overlay title bar and
-   already align to their own baseline. */
+   window top. macOS has no overlay title bar, so the feed controls and the
+   article title live in separate panes. A title line box starting at 35px
+   centres at 43.5px; pin the 30px feed buttons at 28.5px so their icons share
+   that centre line. The feed strip stays 76px tall and the tree padding
+   follows. Windows is handled in the .win-overlay rules above. */
 .app-shell:not(.win-overlay) .feed-head {
   height: 76px;
 }
 .app-shell:not(.win-overlay) .feed-menu-slot {
   align-items: flex-start;
-  padding-top: 35px;
+  padding-top: 28.5px;
 }
 .app-shell:not(.win-overlay) .feed-pane > .scroll {
   padding-top: 76px;
