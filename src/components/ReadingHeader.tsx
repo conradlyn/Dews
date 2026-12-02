@@ -103,7 +103,7 @@ function ReadingHeader({
               data-tip={article.link ? "获取全文" : "无原文链接"}
               aria-label={article.link ? "获取全文" : "无原文链接"}
             >
-              <Icon name="fetch" className={fetching ? "spinning" : undefined} />
+              <Icon name="fetch" size={16} className={fetching ? "spinning" : undefined} />
             </button>
             <button
               className={`tool-btn reading-action${article.is_starred ? " on" : ""}`}
@@ -111,7 +111,7 @@ function ReadingHeader({
               data-tip={article.is_starred ? "取消星标" : "加星标"}
               aria-label={article.is_starred ? "取消星标" : "加星标"}
             >
-              <Icon name="star" className="star-glyph" />
+              <Icon name="star" size={16} className="star-glyph" />
             </button>
             <button
               className="tool-btn reading-action"
@@ -120,7 +120,7 @@ function ReadingHeader({
               data-tip="打开原文"
               aria-label="打开原文"
             >
-              <Icon name="external" />
+              <Icon name="external" size={16} />
             </button>
           </div>
         </>

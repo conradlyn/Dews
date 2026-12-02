@@ -705,7 +705,11 @@ body.splitter-idle .splitter { cursor: default !important; }
   justify-content: space-between;
   gap: 8px;
   font-weight: 650;
-  margin-bottom: 8px;
+  margin-bottom: 12px;
+}
+/* Scope name reads as the pane's heading, a step above the article rows. */
+.pane-title-text {
+  font-size: 1.12em;
 }
 
 .pane-title-label {
@@ -795,6 +799,8 @@ body.splitter-idle .splitter { cursor: default !important; }
 }
 .filter-chip:hover:not(:disabled) { background: var(--btn-bg-hover); color: var(--btn-fg); }
 .filter-chip:disabled { color: var(--btn-muted-fg); cursor: default; background: transparent; }
+/* Icon-only filter chips use a fixed square hit area like the reading actions. */
+.filter-chip.icon-only { width: 30px; height: 28px; padding: 0; justify-content: center; }
 .mark-all-read { margin-left: auto; }
 .mark-all-read:disabled { color: var(--btn-muted-fg); }
 

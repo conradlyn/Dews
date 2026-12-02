@@ -89,23 +89,24 @@ function ArticleListHeader({
           ] as const).map(([value, label, icon]) => (
             <button
               key={value}
-              className={`filter-chip${settings.filter === value ? " on" : ""}`}
+              className={`filter-chip icon-only${settings.filter === value ? " on" : ""}`}
               onClick={() => onFilter(value)}
-              title={label}
+              data-tip={label}
+              aria-label={label}
+              aria-pressed={settings.filter === value}
             >
-              <Icon name={icon} />
-              <span>{label}</span>
+              <Icon name={icon} size={16} />
             </button>
           ))}
         </div>
         <button
-          className="filter-chip mark-all-read"
+          className="filter-chip icon-only mark-all-read"
           onClick={onMarkAllRead}
           disabled={!hasUnread}
-          title="将当前列表中的文章全部标为已读"
+          data-tip="全部已读"
+          aria-label="全部已读"
         >
-          <Icon name="check-all" />
-          <span>全部已读</span>
+          <Icon name="check-all" size={16} />
         </button>
       </div>
     </div>
