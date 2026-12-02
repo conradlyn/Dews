@@ -1456,6 +1456,19 @@ body.splitter-idle .splitter { cursor: default !important; }
   gap: 6px;
   cursor: default;
 }
+/* Flat controls in the Windows title bar: no background at rest, only a
+   subtle fill while the pointer is over them. */
+.win-titlebar-feed-actions .tool-btn,
+.win-titlebar-feed-actions .tool-btn.quiet,
+.win-titlebar-feed-actions .tool-btn:disabled,
+.win-titlebar-feed-actions .app-menu-trigger,
+.win-titlebar-feed-actions .app-menu-trigger.open {
+  background: transparent;
+}
+.win-titlebar-feed-actions .tool-btn:hover:not(:disabled),
+.win-titlebar-feed-actions .app-menu-trigger:hover {
+  background: var(--btn-bg-hover);
+}
 /* Hairlines that continue the two workspace splitters up to the very top of
    the window, so the title bar and the panes read as one unbroken surface. */
 .win-titlebar-sep {
@@ -1477,8 +1490,8 @@ body.splitter-idle .splitter { cursor: default !important; }
    windows onto the same glass the headers below use, so scrolling rows pass
    under the title bar with a single, continuous frosted layer. The feed
    controls now live inside the bar, so the feed header is just the 30px glass
-   strip; the article header still grows 30px to push its controls below the
-   bar. The reading header already reserves 30px on both platforms. */
+   strip. The article header mirrors the reading header: same 96px height with
+   its title starting below the 30px bar, so both first lines align. */
 .win-overlay .feed-head {
   height: 30px;
   padding-top: 0;
@@ -1486,9 +1499,13 @@ body.splitter-idle .splitter { cursor: default !important; }
 .win-overlay .feed-pane > .scroll {
   padding-top: 30px;
 }
+/* Mirror the reading header: the overlay title bar occupies the first 30px,
+   so the article header keeps the normal 96px height and starts its title at
+   the same y as the reading title instead of sitting 20px lower. */
 .win-overlay .pane-head {
-  height: calc(var(--head-height) + 30px);
-  padding-top: 48px;
+  height: var(--head-height);
+  padding: 30px 12px 14px;
+  justify-content: flex-start;
 }
 .win-titlebar-logo {
   width: 15px;
