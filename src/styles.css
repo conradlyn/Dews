@@ -1496,6 +1496,15 @@ body.splitter-idle .splitter { cursor: default !important; }
   height: 30px;
   padding-top: 0;
 }
+/* The feed column stays a solid block while scrolling. A translucent frost
+   here samples the rows behind it and reads as a different shade from the
+   pane below; an opaque fill makes the title-bar strip and the tree one
+   continuous colour. */
+.win-overlay .feed-head.frosted {
+  background: var(--feed-bg);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
 .win-overlay .feed-pane > .scroll {
   padding-top: 30px;
 }
