@@ -1591,9 +1591,10 @@ body.splitter-idle .splitter { cursor: default !important; }
 .win-overlay .feed-pane > .scroll {
   padding-top: 30px;
 }
-/* The overlay title bar centres the feed icons at 15px. Start the article
-   title 6.5px from the pane top so its 17px line box centres on that same
-   15px line; the filter row still begins below the 30px title bar. */
+/* The overlay title bar centres the feed controls at 15px. Start the article
+   title 6.5px from the pane top so its 17px line box also centres at 15px;
+   the icons are nudged 0.39px onto the title's ink centre below. The filter
+   row still begins below the 30px title bar. */
 .win-overlay .pane-head {
   height: var(--head-height);
   padding: 6.5px 12px 14px;
@@ -1664,9 +1665,10 @@ body.splitter-idle .splitter { cursor: default !important; }
 /* macOS three-pane top alignment: the reading title starts 37px from the
    window top. macOS has no overlay title bar, so the feed controls and the
    article title live in separate panes. A title line box starting at 35px
-   centres at 43.5px; pin the 30px feed buttons at 28.5px so their icons share
-   that centre line. The feed strip stays 76px tall and the tree padding
-   follows. Windows is handled in the .win-overlay rules above. */
+   centres at 43.5px; pin the 30px feed buttons at 28.5px so their boxes share
+   that centre line, then nudge the icons 0.39px onto the title's ink centre.
+   The feed strip stays 76px tall and the tree padding follows. Windows is
+   handled in the .win-overlay rules above. */
 .app-shell:not(.win-overlay) .feed-head {
   height: 76px;
 }
@@ -1681,4 +1683,15 @@ body.splitter-idle .splitter { cursor: default !important; }
   height: auto;
   padding-top: 35px;
   justify-content: flex-start;
+}
+
+/* Feed header icons (both platforms) use the same 17px overall box as the
+   article title's line box. CJK glyph ink centres 0.39px below that box's
+   centre, so nudge the icons by the same amount to align their visible ink. */
+.feed-head-actions svg,
+.win-titlebar-feed-actions svg {
+  width: 17px;
+  height: 17px;
+  position: relative;
+  top: 0.39px;
 }
