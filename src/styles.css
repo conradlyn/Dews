@@ -590,11 +590,12 @@ button:hover:not(:disabled) svg { color: var(--icon-hover); }
   width: 1px;
   cursor: col-resize;
   background: var(--border-soft);
-  /* Above the Windows overlay title bar (z-index 20) so the line and its
-     hover highlight run unbroken from the very top of the window to the
-     bottom. Mac has no floating bar; the same stacking is harmless there. */
+  /* Same level as the overlay title bar and the modal backdrop. DOM order
+     puts the splitter after the bar and the backdrop after the splitter, so
+     the highlight still runs unbroken from the window's top edge, while an
+     open dialog correctly covers it. Mac has no floating bar; harmless. */
   position: relative;
-  z-index: 21;
+  z-index: 20;
 }
 /* Soft shadow radiating from the middle of the line, fading out toward both
    ends. A box-shadow runs the full height at one width, so use a pseudo
