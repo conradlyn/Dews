@@ -1,5 +1,11 @@
 import { memo, useCallback, useEffect, useState } from "react";
+import type { ReactNode } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+
+interface Props {
+  /** Sync + menu controls moved up from the feed pane header on Windows. */
+  feedActions?: ReactNode;
+}
 
 /**
  * Windows-only title bar. Native decorations are disabled in
@@ -11,10 +17,11 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
  * The bar floats above the workspace (see `.win-overlay` in styles.css) and is
  * deliberately transparent: each column's header below paints its own frosted
  * glass, so scrolling content passes under the bar through a single layer of
- * glass. The hairlines line up with the workspace splitters. macOS is
- * untouched.
+ * glass. The two feed controls are hosted in the brand segment so they sit at
+ * the same height as the window buttons. The hairlines line up with the
+ * workspace splitters. macOS is untouched.
  */
-function WindowsTitleBar() {
+function WindowsTitleBar({ feedActions }: Props) {
   const [maximized, setMaximized] = useState(false);
 
   useEffect(() => {
@@ -46,13 +53,18 @@ function WindowsTitleBar() {
 
   return (
     <div className="win-titlebar">
-      <div
-        className="win-titlebar-brand"
-        data-tauri-drag-region
-        onDoubleClick={toggle}
-      >
-        <img className="win-titlebar-logo" src="/dews-icon.png" alt="" />
-        <span className="win-titlebar-name">Dews</span>
+      <div className="win-titlebar-brand">
+        <div
+          className="win-titlebar-brand-drag"
+          data-tauri-drag-region
+          onDoubleClick={toggle}
+        >
+          <img className="win-titlebar-logo" src="/dews-icon.png" alt="" />
+          <span className="win-titlebar-name">Dews</span>
+        </div>
+        {feedActions && (
+          <div className="win-titlebar-feed-actions">{feedActions}</div>
+        )}
       </div>
       {/* Two hairlines mirror the workspace splitters so the column divisions
           run unbroken from the title bar down through the panes. Both follow

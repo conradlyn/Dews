@@ -983,9 +983,40 @@ export default function App() {
     "--article-width": `${settings.article_column_width}px`,
   } as CSSProperties;
 
+  // On Windows these two controls live in the overlay title bar, at the same
+  // height as the window buttons. macOS keeps them in the feed pane header.
+  const feedMenu = (
+    <AppMenu
+      accounts={data.accounts}
+      activeAccountId={activeAccount?.id ?? null}
+      onSwitchAccount={(id) => void switchToAccount(id)}
+      onSettings={() => setDialog("settings")}
+      onAddFeed={openAddFeed}
+      onSearch={() => setSearchOpen(true)}
+      updateAvailable={update.status === "available"}
+    />
+  );
+  const feedSync = (
+    <button
+      className={`tool-btn quiet feed-sync-btn${compactButtons ? " icon-only" : ""}`}
+      disabled={busy}
+      onClick={() => void runSync()}
+      title={busy ? "同步中…" : "同步"}
+    >
+      <Icon name="sync" size={14} className={busy ? "spinning" : undefined} />
+      {!compactButtons && <span>{busy ? "同步中…" : "同步"}</span>}
+    </button>
+  );
+  const feedActions = (
+    <>
+      {feedSync}
+      {feedMenu}
+    </>
+  );
+
   return (
     <div className={shellClass} style={workspaceStyle} ref={shellRef}>
-      {isWindows && <WindowsTitleBar />}
+      {isWindows && <WindowsTitleBar feedActions={feedActions} />}
       <div className="workspace">
         <FeedPane
           feeds={accountFeeds}
@@ -995,28 +1026,8 @@ export default function App() {
           scope={scope}
           onScope={setScope}
           onRemoveFeed={(id) => void removeFeed(id)}
-          menuSlot={
-            <AppMenu
-              accounts={data.accounts}
-              activeAccountId={activeAccount?.id ?? null}
-              onSwitchAccount={(id) => void switchToAccount(id)}
-              onSettings={() => setDialog("settings")}
-              onAddFeed={openAddFeed}
-              onSearch={() => setSearchOpen(true)}
-              updateAvailable={update.status === "available"}
-            />
-          }
-          syncSlot={
-            <button
-              className={`tool-btn quiet feed-sync-btn${compactButtons ? " icon-only" : ""}`}
-              disabled={busy}
-              onClick={() => void runSync()}
-              title={busy ? "同步中…" : "同步"}
-            >
-              <Icon name="sync" size={14} className={busy ? "spinning" : undefined} />
-              {!compactButtons && <span>{busy ? "同步中…" : "同步"}</span>}
-            </button>
-          }
+          menuSlot={isWindows ? undefined : feedMenu}
+          syncSlot={isWindows ? undefined : feedSync}
         />
         <div
           className={`splitter${dragging === "feed" ? " dragging" : ""}`}

@@ -156,16 +156,16 @@ function FeedPane({
         fontSize: settings.feed_font_size,
       }}
     >
-      {(menuSlot || syncSlot) && (
-        <div className={`feed-head${scrolled ? " frosted" : ""}`}>
-          <div className="feed-menu-slot" data-tauri-drag-region>
+      <div className={`feed-head${scrolled ? " frosted" : ""}`}>
+        <div className="feed-menu-slot" data-tauri-drag-region>
+          {(menuSlot || syncSlot) && (
             <div className="feed-head-actions">
               {syncSlot}
               {menuSlot}
             </div>
-          </div>
+          )}
         </div>
-      )}
+      </div>
       <div
         className="scroll"
         onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 1)}

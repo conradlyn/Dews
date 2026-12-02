@@ -1436,6 +1436,26 @@ body.splitter-idle .splitter { cursor: default !important; }
   user-select: none;
   cursor: default;
 }
+/* Only the logo/name area is draggable; the two controls beside it stay clickable. */
+.win-titlebar-brand-drag {
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+/* Feed sync + menu live in the title bar on Windows, aligned with the
+   window buttons on the opposite side of the same 30px strip. */
+.win-titlebar-feed-actions {
+  margin-left: auto;
+  padding-left: 8px;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: default;
+}
 /* Hairlines that continue the two workspace splitters up to the very top of
    the window, so the title bar and the panes read as one unbroken surface. */
 .win-titlebar-sep {
@@ -1455,16 +1475,16 @@ body.splitter-idle .splitter { cursor: default !important; }
 }
 /* Overlay mode: the bar itself paints nothing. Its three column regions are
    windows onto the same glass the headers below use, so scrolling rows pass
-   under the title bar with a single, continuous frosted layer. The headers
-   grow 30px taller and push their controls below the bar, but their frosted
-   surface still starts at the window's top edge. The reading header already
-   reserves 30px on both platforms, so it needs no adjustment. */
+   under the title bar with a single, continuous frosted layer. The feed
+   controls now live inside the bar, so the feed header is just the 30px glass
+   strip; the article header still grows 30px to push its controls below the
+   bar. The reading header already reserves 30px on both platforms. */
 .win-overlay .feed-head {
-  height: calc(var(--feed-head-height) + 30px);
-  padding-top: 30px;
+  height: 30px;
+  padding-top: 0;
 }
 .win-overlay .feed-pane > .scroll {
-  padding-top: calc(var(--feed-head-height) + 30px);
+  padding-top: 30px;
 }
 .win-overlay .pane-head {
   height: calc(var(--head-height) + 30px);
