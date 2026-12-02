@@ -1,6 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Account } from "../types";
+import Icon from "./icons";
 
 interface Props {
   accounts: Account[];
@@ -116,13 +117,16 @@ function AppMenu({
           })}
           <div className="app-menu-divider" />
           <button className="app-menu-item" onClick={() => run(onSettings)}>
+            <Icon name="settings" className="app-menu-icon" />
             <span className="app-menu-name">选项</span>
             {updateAvailable && <span className="app-menu-badge">可更新</span>}
           </button>
           <button className="app-menu-item" onClick={() => run(onAddFeed)}>
+            <Icon name="add-feed" className="app-menu-icon" />
             <span className="app-menu-name">增加订阅</span>
           </button>
           <button className="app-menu-item" onClick={() => run(onSearch)}>
+            <Icon name="search" className="app-menu-icon" />
             <span className="app-menu-name">搜索</span>
           </button>
         </div>,
@@ -147,11 +151,12 @@ function AppMenu({
             setPosition(null);
             setOpen((value) => !value);
           }}
-          title="菜单"
+          data-tip="设置"
+          aria-label="设置"
           aria-haspopup="menu"
           aria-expanded={open}
         >
-          ☰
+          <Icon name="menu" />
         </button>
       </div>
     </>

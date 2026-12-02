@@ -10,7 +10,12 @@ export type IconName =
   | "add-feed"
   | "sync"
   | "account"
-  | "settings";
+  | "settings"
+  | "menu"
+  | "fetch"
+  | "star"
+  | "external"
+  | "search";
 
 interface Props {
   name: IconName;
@@ -95,6 +100,43 @@ export default function Icon({ name, size = 13, className }: Props) {
         <svg {...base}>
           <path d="M5 21v-6M5 11V3M12 21v-8M12 9V3M19 21v-4M19 13V3" />
           <path d="M2 15h6M9 9h6M16 17h6" />
+        </svg>
+      );
+    case "menu":
+      // Three equal horizontal bars, the SVG equivalent of the old ☰ glyph.
+      return (
+        <svg {...base}>
+          <path d="M4 6h16M4 12h16M4 18h16" />
+        </svg>
+      );
+    case "fetch":
+      // Tray with a downward arrow: pull the full article text into the reader.
+      return (
+        <svg {...base}>
+          <path d="M12 3v12M7.5 10.5L12 15l4.5-4.5" />
+          <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+        </svg>
+      );
+    case "star":
+      // Outline star; the filled state is applied by CSS on the starred button.
+      return (
+        <svg {...base}>
+          <path d="M12 3.4l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.8-5.2 2.8 1-5.8-4.2-4.1 5.8-.8z" />
+        </svg>
+      );
+    case "external":
+      // Arrow leaving a box: open the original article in a browser.
+      return (
+        <svg {...base}>
+          <path d="M13 4h7v7M20 4l-9 9" />
+          <path d="M18 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5" />
+        </svg>
+      );
+    case "search":
+      return (
+        <svg {...base}>
+          <circle cx="10.5" cy="10.5" r="6.5" />
+          <path d="M15.5 15.5L21 21" />
         </svg>
       );
     default:

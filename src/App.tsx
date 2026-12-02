@@ -976,7 +976,6 @@ export default function App() {
   const settings = data.settings;
   const activeAccount = data.accounts.find((a) => a.is_active) ?? null;
   const activeGroups = data.groups.filter((g) => g.account_id === activeAccount?.id);
-  const compactButtons = settings.button_style === "icon";
   const shellClass = `app-shell${settings.dark_theme ? " dark" : ""}${isWindows ? " win-overlay" : ""}`;
   const workspaceStyle = {
     "--feed-width": `${settings.feed_column_width}px`,
@@ -998,13 +997,13 @@ export default function App() {
   );
   const feedSync = (
     <button
-      className={`tool-btn quiet feed-sync-btn${compactButtons ? " icon-only" : ""}`}
+      className="tool-btn quiet feed-sync-btn icon-only"
       disabled={busy}
       onClick={() => void runSync()}
-      title={busy ? "同步中…" : "同步"}
+      data-tip={busy ? "同步中…" : "同步"}
+      aria-label={busy ? "同步中…" : "同步"}
     >
       <Icon name="sync" size={14} className={busy ? "spinning" : undefined} />
-      {!compactButtons && <span>{busy ? "同步中…" : "同步"}</span>}
     </button>
   );
   const feedActions = (

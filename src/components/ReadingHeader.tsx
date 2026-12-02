@@ -1,6 +1,7 @@
 import { memo, useLayoutEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import type { AppSettings, Article } from "../types";
+import Icon from "./icons";
 
 interface Props {
   article: Article | null;
@@ -99,24 +100,27 @@ function ReadingHeader({
               className="tool-btn reading-action"
               disabled={fetching || !article.link}
               onClick={() => onFetchFullText(article)}
-              title={article.link ? "抓取原文网页并提取正文" : "这篇文章没有原文链接"}
+              data-tip={article.link ? "获取全文" : "无原文链接"}
+              aria-label={article.link ? "获取全文" : "无原文链接"}
             >
-              {fetching ? "获取中…" : "↧ 获取全文"}
+              <Icon name="fetch" className={fetching ? "spinning" : undefined} />
             </button>
             <button
               className={`tool-btn reading-action${article.is_starred ? " on" : ""}`}
               onClick={() => onToggleStar(article)}
-              title={article.is_starred ? "取消星标" : "加星标"}
+              data-tip={article.is_starred ? "取消星标" : "加星标"}
+              aria-label={article.is_starred ? "取消星标" : "加星标"}
             >
-              {article.is_starred ? "★ 已星标" : "☆ 星标"}
+              <Icon name="star" className="star-glyph" />
             </button>
             <button
               className="tool-btn reading-action"
               disabled={!article.link}
               onClick={() => article.link && onOpenOriginal(article.link)}
-              title="在浏览器中打开原文"
+              data-tip="打开原文"
+              aria-label="打开原文"
             >
-              打开原文 ↗
+              <Icon name="external" />
             </button>
           </div>
         </>

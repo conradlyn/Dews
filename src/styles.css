@@ -175,6 +175,10 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; }
   flex: 0 0 auto;
 }
 .app-menu-item.active .app-menu-dot { background: var(--accent); border-color: var(--accent); }
+/* Leading icons reuse the account row's fixed 8px gutter, but a 13px glyph
+   needs a 2px negative inset so text lines up with the account labels. */
+.app-menu-icon { flex: 0 0 auto; width: 13px; height: 13px; margin: 0 -2.5px; color: var(--muted); }
+.app-menu-item:hover .app-menu-icon { color: var(--icon-hover); }
 .app-menu-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-menu-kind, .app-menu-count { color: var(--muted); font-size: 11px; }
 .app-menu-badge { color: var(--danger); font-size: 11px; }
@@ -351,6 +355,54 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; }
    hover only the glyph turns the brand red; the button surface stays grey. */
 button svg { transition: color 0.16s ease; }
 button:hover:not(:disabled) svg { color: var(--icon-hover); }
+
+/* Icon-only controls stay completely plain at rest and only reveal a soft
+   fill while hovered. Used by the feed header's sync/menu buttons on macOS
+   and mirrors the Windows title-bar treatment. */
+.feed-head-actions .tool-btn,
+.feed-head-actions .app-menu-trigger {
+  background: transparent;
+}
+.feed-head-actions .tool-btn:hover:not(:disabled),
+.feed-head-actions .app-menu-trigger:hover,
+.feed-head-actions .app-menu-trigger.open {
+  background: var(--btn-bg-hover);
+}
+.feed-sync-btn:disabled { background: transparent; }
+
+/* Hover tooltip for icon-only buttons: a small bubble directly below the
+   control, shown on hover/focus. Kept in CSS via data-tip so no extra DOM is
+   rendered until needed; pointer-events none stops it stealing the hover. */
+[data-tip] { position: relative; }
+[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  top: calc(100% + 7px);
+  left: 50%;
+  transform: translateX(-50%) translateY(-3px);
+  z-index: 40;
+  padding: 4px 8px;
+  border: 1px solid var(--glass-border);
+  border-radius: 6px;
+  background: var(--menu-bg);
+  color: var(--fg);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
+  -webkit-backdrop-filter: blur(10px) saturate(160%);
+  backdrop-filter: blur(10px) saturate(160%);
+  font-size: 11.5px;
+  line-height: 1.3;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+[data-tip]:hover::after,
+[data-tip]:focus-visible::after {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(-50%) translateY(0);
+}
 
 .search-box {
   height: 30px;
@@ -768,6 +820,14 @@ body.splitter-idle .splitter { cursor: default !important; }
   border-color: transparent;
   color: var(--btn-muted-fg);
 }
+/* Reading actions are icon-only: fixed square hit area, no text label. */
+.tool-btn.reading-action {
+  width: 30px;
+  padding: 0;
+  justify-content: center;
+}
+/* A starred article fills its star glyph with the current icon colour. */
+.tool-btn.reading-action.on svg.star-glyph { fill: currentColor; }
 
 @keyframes icon-spin { to { transform: rotate(360deg); } }
 .tool-btn .spinning { animation: icon-spin 1.1s linear infinite; }
@@ -1546,17 +1606,35 @@ body.splitter-idle .splitter { cursor: default !important; }
   text-overflow: ellipsis;
 }
 
-/* Entrance timing on macOS: WKWebView renders ease-out curves more briskly
-   than Windows' WebView2, so the shared 0.72s/0.78s reads as "too fast" there.
-   Compensate only on the non-Windows shell with longer durations and a gentler
-   curve; Windows keeps its tuned values untouched. Per-row stagger stays 52ms
-   on both platforms so the cadence between rows is unchanged. */
+/* Entrance timing on macOS: the content should read as already present and
+   simply glide into place, like Windows. A single keyframe that animates
+   opacity and translateY together makes WKWebView reveal the words/images
+   *while* they rise. Split them into two tracks: a short fade settles the
+   content almost immediately, while the lift keeps its slow, calm pace.
+   Windows keeps its own combined ease-out curve untouched. Per-row stagger
+   stays 52ms on both platforms so the cadence between rows is unchanged. */
+@keyframes content-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes content-lift-row {
+  from { transform: translateY(8px); }
+  to { transform: translateY(0); }
+}
+@keyframes content-lift-pane {
+  from { transform: translateY(7px); }
+  to { transform: translateY(0); }
+}
 .app-shell:not(.win-overlay) .article-row {
-  animation: row-rise 0.96s cubic-bezier(0.32, 0.62, 0.35, 1) both;
+  animation:
+    content-fade 0.28s ease-out both,
+    content-lift-row 0.96s cubic-bezier(0.32, 0.62, 0.35, 1) both;
 }
 .app-shell:not(.win-overlay) .reading-head,
 .app-shell:not(.win-overlay) .reading-frame {
-  animation: pane-in 1.02s cubic-bezier(0.32, 0.62, 0.35, 1);
+  animation:
+    content-fade 0.3s ease-out both,
+    content-lift-pane 1.02s cubic-bezier(0.32, 0.62, 0.35, 1) both;
 }
 /* Keep reduced-motion effective despite the higher-specificity rules above. */
 @media (prefers-reduced-motion: reduce) {
