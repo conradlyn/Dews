@@ -641,11 +641,21 @@ button:hover:not(:disabled) svg { color: var(--icon-hover); }
   background: var(--bg);
 }
 
+/* The hairline itself tapers: full 1px through the middle, fading out toward
+   both window edges. A gradient keeps ::after's oversized hit area intact,
+   unlike masking the element. */
 .splitter {
+  --splitter-color: var(--border-soft);
   flex: 0 0 1px;
   width: 1px;
   cursor: col-resize;
-  background: var(--border-soft);
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    var(--splitter-color) 14%,
+    var(--splitter-color) 86%,
+    transparent 100%
+  );
   /* Same level as the overlay title bar and the modal backdrop. DOM order
      puts the splitter after the bar and the backdrop after the splitter, so
      the highlight still runs unbroken from the window's top edge, while an
@@ -674,7 +684,17 @@ button:hover:not(:disabled) svg { color: var(--icon-hover); }
   inset: 0 -4px;
 }
 .splitter:hover, .splitter.dragging {
-  background: var(--icon-hover);
+  --splitter-color: var(--icon-hover);
+}
+/* Windows continues the same line through the 30px overlay title bar, so the
+   pane splitter stays solid at its top and only fades toward the bottom. */
+.win-overlay .splitter {
+  background: linear-gradient(
+    to bottom,
+    var(--splitter-color) 0%,
+    var(--splitter-color) 78%,
+    transparent 100%
+  );
 }
 /* Right after a drag ends, keep the pointer a normal arrow until the user
    actually moves the mouse again; only then show the col-resize affordance. */
@@ -1584,7 +1604,7 @@ body.splitter-idle .splitter { cursor: default !important; }
   flex: 0 0 1px;
   width: 1px;
   height: 100%;
-  background: var(--border-soft);
+  background: linear-gradient(to bottom, transparent 0%, var(--border-soft) 100%);
   /* No box-shadow here: the splitter's radial shadow already extends up over
      the title bar, and a uniform shadow would break the end-to-end fade. */
 }
@@ -1639,45 +1659,6 @@ body.splitter-idle .splitter { cursor: default !important; }
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-/* Entrance timing on macOS: the content should read as already present and
-   simply glide into place, like Windows. A single keyframe that animates
-   opacity and translateY together makes WKWebView reveal the words/images
-   *while* they rise. Split them into two tracks: a short fade settles the
-   content almost immediately, while the lift keeps its slow, calm pace.
-   Windows keeps its own combined ease-out curve untouched. Per-row stagger
-   stays 52ms on both platforms so the cadence between rows is unchanged. */
-@keyframes content-fade {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-@keyframes content-lift-row {
-  from { transform: translateY(8px); }
-  to { transform: translateY(0); }
-}
-@keyframes content-lift-pane {
-  from { transform: translateY(7px); }
-  to { transform: translateY(0); }
-}
-.app-shell:not(.win-overlay) .article-row {
-  animation:
-    content-fade 0.28s ease-out both,
-    content-lift-row 0.96s cubic-bezier(0.32, 0.62, 0.35, 1) both;
-}
-.app-shell:not(.win-overlay) .reading-head,
-.app-shell:not(.win-overlay) .reading-frame {
-  animation:
-    content-fade 0.3s ease-out both,
-    content-lift-pane 1.02s cubic-bezier(0.32, 0.62, 0.35, 1) both;
-}
-/* Keep reduced-motion effective despite the higher-specificity rules above. */
-@media (prefers-reduced-motion: reduce) {
-  .app-shell:not(.win-overlay) .article-row,
-  .app-shell:not(.win-overlay) .reading-head,
-  .app-shell:not(.win-overlay) .reading-frame {
-    animation: none;
-  }
 }
 
 /* macOS feed header: match Windows' solid, opaque strip instead of frosting
