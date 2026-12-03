@@ -641,19 +641,21 @@ button:hover:not(:disabled) svg { color: var(--icon-hover); }
   background: var(--bg);
 }
 
-/* The hairline itself tapers: full 1px through the middle, fading out toward
-   both window edges. A gradient keeps ::after's oversized hit area intact,
-   unlike masking the element. */
+/* The hairline itself tapers quickly: full 1.2px through the middle, already
+   near-invisible by 20% from either end. A gradient keeps ::after's oversized
+   hit area intact, unlike masking the element. */
 .splitter {
   --splitter-color: var(--border-soft);
-  flex: 0 0 1px;
-  width: 1px;
+  flex: 0 0 1.2px;
+  width: 1.2px;
   cursor: col-resize;
   background: linear-gradient(
     to bottom,
     transparent 0%,
-    var(--splitter-color) 14%,
-    var(--splitter-color) 86%,
+    transparent 18%,
+    var(--splitter-color) 30%,
+    var(--splitter-color) 70%,
+    transparent 82%,
     transparent 100%
   );
   /* Same level as the overlay title bar and the modal backdrop. DOM order
@@ -672,12 +674,12 @@ button:hover:not(:disabled) svg { color: var(--icon-hover); }
   position: absolute;
   top: 0;
   bottom: 0;
-  left: 1px;
-  width: 6px;
-  background: radial-gradient(ellipse 6px 50% at 0 50%, var(--splitter-shadow), transparent 100%);
+  left: 1.2px;
+  width: 7.2px;
+  background: radial-gradient(ellipse 7.2px 50% at 0 50%, var(--splitter-shadow), transparent 100%);
   pointer-events: none;
 }
-/* Invisible hit area so the 1px hairline is still easy to grab. */
+/* Invisible hit area so the hairline is still easy to grab. */
 .splitter::after {
   content: "";
   position: absolute;
@@ -692,7 +694,8 @@ button:hover:not(:disabled) svg { color: var(--icon-hover); }
   background: linear-gradient(
     to bottom,
     var(--splitter-color) 0%,
-    var(--splitter-color) 78%,
+    var(--splitter-color) 68%,
+    transparent 82%,
     transparent 100%
   );
 }
@@ -1601,10 +1604,16 @@ body.splitter-idle .splitter { cursor: default !important; }
 /* Hairlines that continue the two workspace splitters up to the very top of
    the window, so the title bar and the panes read as one unbroken surface. */
 .win-titlebar-sep {
-  flex: 0 0 1px;
-  width: 1px;
+  flex: 0 0 1.2px;
+  width: 1.2px;
   height: 100%;
-  background: linear-gradient(to bottom, transparent 0%, var(--border-soft) 100%);
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    transparent 12%,
+    var(--border-soft) 32%,
+    var(--border-soft) 100%
+  );
   /* No box-shadow here: the splitter's radial shadow already extends up over
      the title bar, and a uniform shadow would break the end-to-end fade. */
 }
