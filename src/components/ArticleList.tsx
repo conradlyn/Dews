@@ -97,10 +97,7 @@ function ArticleList({
       }}
     >
       <div className="scroll" ref={scrollRef} onScroll={onScroll}>
-        <div className="pane-top">
-          {headerSlot}
-          <div className="pane-veil" aria-hidden="true" />
-        </div>
+        {headerSlot}
         {visible.map((article, index) => {
           const feed = feedById.get(article.feed_id);
           const thumbUrl = secureThumbUrl(article.thumbnail_url);
