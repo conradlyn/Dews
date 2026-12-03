@@ -1138,12 +1138,35 @@ body.splitter-idle .splitter { cursor: default !important; }
   -webkit-backdrop-filter: blur(14px) saturate(160%);
   backdrop-filter: blur(14px) saturate(160%);
 }
-/* A short gradient veil extends each frosted header downward, so scrolling
-   content is gradually absorbed into the glass instead of stopping sharply at
-   the header edge. The mask fades the blur and the tint together. */
-.pane-head::after,
-.reading-head::after {
-  content: "";
+/* A short gradient veil sits below each frosted header as a sibling, not a
+   child: a parent with backdrop-filter creates its own backdrop root, which
+   would stop the veil from sampling the scrolling content behind it. */
+.pane-top {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+.pane-top .pane-head {
+  position: relative;
+  top: auto;
+  z-index: auto;
+}
+.reading-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 5;
+}
+.reading-top .reading-head {
+  position: relative;
+  top: auto;
+  left: auto;
+  right: auto;
+  z-index: auto;
+}
+.pane-veil,
+.reading-veil {
   position: absolute;
   top: 100%;
   left: 0;
@@ -1162,10 +1185,10 @@ body.splitter-idle .splitter { cursor: default !important; }
   mask-size: 100% 100%;
   transition: opacity 0.22s ease;
 }
-.pane-head::after { --veil-bg: var(--glass-fade-bg); }
-.reading-head::after { --veil-bg: var(--glass-fade-reading-bg); }
-.pane-head.frosted::after,
-.reading-head.frosted::after { opacity: 1; }
+.pane-veil { --veil-bg: var(--glass-fade-bg); }
+.reading-veil { --veil-bg: var(--glass-fade-reading-bg); }
+.pane-head.frosted + .pane-veil,
+.reading-head.frosted + .reading-veil { opacity: 1; }
 .reading-head h2 {
   grid-column: 1 / -1;
   grid-row: 1;

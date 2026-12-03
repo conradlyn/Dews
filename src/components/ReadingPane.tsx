@@ -88,18 +88,21 @@ function ReadingPane({
 
   return (
     <section className="reading-pane">
-      <ReadingHeader
-        article={article}
-        settings={settings}
-        feedTitle={feedTitle}
-        fetching={fetching}
-        fullTextFetched={fullTextFetched}
-        scrolled={scrolled}
-        containerRef={headRef}
-        onFetchFullText={onFetchFullText}
-        onOpenOriginal={onOpenOriginal}
-        onToggleStar={onToggleStar}
-      />
+      <div className="reading-top">
+        <ReadingHeader
+          article={article}
+          settings={settings}
+          feedTitle={feedTitle}
+          fetching={fetching}
+          fullTextFetched={fullTextFetched}
+          scrolled={scrolled}
+          containerRef={headRef}
+          onFetchFullText={onFetchFullText}
+          onOpenOriginal={onOpenOriginal}
+          onToggleStar={onToggleStar}
+        />
+        <div className="reading-veil" aria-hidden="true" />
+      </div>
       {html ? (
         <iframe
           key={article.id}
