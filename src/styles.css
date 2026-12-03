@@ -792,15 +792,18 @@ body.splitter-idle .splitter { cursor: default !important; }
   font-size: 11.5px;
   white-space: nowrap;
 }
+/* Selected filter follows the reading actions: red fill with a white glyph.
+   The .on state is limited to the three segmented filters, so the separate
+   "mark all read" chip keeps its neutral hover. */
 .segmented button.filter-chip.on,
-.filter-chip.on {
-  background: var(--btn-bg-active);
-  color: var(--btn-fg);
-}
+.filter-chip.on,
 .segmented button.filter-chip.on:hover:not(:disabled),
 .filter-chip.on:hover:not(:disabled) {
-  background: var(--btn-bg-active-hover);
+  background: var(--icon-hover);
+  color: #ffffff;
 }
+.filter-chip.on svg,
+.filter-chip.on:hover:not(:disabled) svg { color: #ffffff; }
 .filter-chip:hover:not(:disabled) { background: var(--btn-bg-hover); color: var(--btn-fg); }
 .filter-chip:disabled { color: var(--btn-muted-fg); cursor: default; background: transparent; }
 /* Icon-only filter chips use a fixed square hit area like the reading actions. */
