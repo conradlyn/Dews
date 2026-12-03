@@ -568,6 +568,9 @@ button:hover:not(:disabled) svg { color: var(--icon-hover); }
 }
 .win-titlebar-btn:hover { background: var(--btn-bg-hover); color: var(--fg); }
 .win-titlebar-btn.close:hover { background: #e81123; color: #ffffff; }
+/* The close button keeps a white X on its red hover fill: the global
+   "button:hover svg" rule would otherwise tint the X red and hide it. */
+.win-titlebar-btn.close:hover svg { color: #ffffff; }
 .win-titlebar-btn svg {
   width: 12px;
   height: 12px;
@@ -671,7 +674,7 @@ button:hover:not(:disabled) svg { color: var(--icon-hover); }
   inset: 0 -4px;
 }
 .splitter:hover, .splitter.dragging {
-  background: var(--accent);
+  background: var(--icon-hover);
 }
 /* Right after a drag ends, keep the pointer a normal arrow until the user
    actually moves the mouse again; only then show the col-resize affordance. */
@@ -818,10 +821,12 @@ body.splitter-idle .splitter { cursor: default !important; }
 }
 .tool-btn.reading-action.on,
 .tool-btn.reading-action.on:hover:not(:disabled) {
-  background: var(--btn-bg-active);
+  background: var(--icon-hover);
   border-color: transparent;
-  color: var(--btn-fg);
+  color: #ffffff;
 }
+.tool-btn.reading-action.on svg,
+.tool-btn.reading-action.on:hover:not(:disabled) svg { color: #ffffff; }
 .tool-btn.reading-action:disabled {
   background: transparent;
   border-color: transparent;
