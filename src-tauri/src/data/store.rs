@@ -434,7 +434,7 @@ const ENTROPY: &[u8] = b"ReadYouDesktop.AccountPassword.v1";
 /// login Keychain, keyed by a stable hash of the plaintext plus a fixed
 /// account label; the JSON only ever holds this non-reversible marker.
 #[cfg(target_os = "macos")]
-const KEYCHAIN_SERVICE: &str = "com.lfk.dews.account";
+const KEYCHAIN_SERVICE: &str = "com.dews.desktop.account";
 #[cfg(target_os = "macos")]
 const KEYCHAIN_MARKER: &str = "keychain:v1:";
 

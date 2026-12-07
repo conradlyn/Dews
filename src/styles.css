@@ -1604,6 +1604,7 @@ body.splitter-idle .splitter { cursor: default !important; }
 /* Hairlines that continue the two workspace splitters up to the very top of
    the window, so the title bar and the panes read as one unbroken surface. */
 .win-titlebar-sep {
+  --sep-color: var(--border-soft);
   flex: 0 0 1.2px;
   width: 1.2px;
   height: 100%;
@@ -1611,11 +1612,27 @@ body.splitter-idle .splitter { cursor: default !important; }
     to bottom,
     transparent 0%,
     transparent 12%,
-    var(--border-soft) 32%,
-    var(--border-soft) 100%
+    var(--sep-color) 32%,
+    var(--sep-color) 100%
   );
   /* No box-shadow here: the splitter's radial shadow already extends up over
      the title bar, and a uniform shadow would break the end-to-end fade. */
+}
+/* Keep the title-bar continuation in sync with the workspace splitter: hovering
+   or dragging either segment highlights the full vertical line. */
+.app-shell:has(.splitter[data-splitter="feed"]:hover) .win-titlebar-sep[data-splitter="feed"],
+.app-shell:has(.splitter[data-splitter="feed"].dragging) .win-titlebar-sep[data-splitter="feed"],
+.app-shell:has(.win-titlebar-sep[data-splitter="feed"]:hover) .win-titlebar-sep[data-splitter="feed"] {
+  --sep-color: var(--icon-hover);
+}
+.app-shell:has(.splitter[data-splitter="article"]:hover) .win-titlebar-sep[data-splitter="article"],
+.app-shell:has(.splitter[data-splitter="article"].dragging) .win-titlebar-sep[data-splitter="article"],
+.app-shell:has(.win-titlebar-sep[data-splitter="article"]:hover) .win-titlebar-sep[data-splitter="article"] {
+  --sep-color: var(--icon-hover);
+}
+.app-shell:has(.win-titlebar-sep[data-splitter="feed"]:hover) .splitter[data-splitter="feed"],
+.app-shell:has(.win-titlebar-sep[data-splitter="article"]:hover) .splitter[data-splitter="article"] {
+  --splitter-color: var(--icon-hover);
 }
 .win-titlebar-article {
   flex: 0 0 var(--article-width, 404px);

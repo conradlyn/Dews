@@ -5,11 +5,15 @@ Coordinates are physical pixels relative to the window's top-left.
 """
 
 import ctypes
+import os
 import sys
 import time
 from ctypes import wintypes
 
-sys.path.insert(0, "C:/Users/lfk/WorkBuddy/2026-11-23-08-55-49/ReadYouDesktop/scripts")
+# Optional external helper directory; no developer-specific absolute path.
+helper_dir = os.environ.get("DEWS_CAPTURE_HELPER_DIR")
+if helper_dir:
+    sys.path.insert(0, helper_dir)
 import capture_window as cap
 
 user32 = ctypes.windll.user32

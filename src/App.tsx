@@ -1032,6 +1032,7 @@ export default function App() {
         />
         <div
           className={`splitter${dragging === "feed" ? " dragging" : ""}`}
+          data-splitter="feed"
           onPointerDown={startDrag("feed")}
         />
         <ArticleList
@@ -1057,6 +1058,7 @@ export default function App() {
         />
         <div
           className={`splitter${dragging === "article" ? " dragging" : ""}`}
+          data-splitter="article"
           onPointerDown={startDrag("article")}
         />
         <ReadingPane
