@@ -63,6 +63,19 @@ export const api = {
     invoke<void>("set_feed_group", { feedId, groupId }),
   importOpml: (xml: string) => invoke<string>("import_opml", { xml }),
   exportOpml: () => invoke<string>("export_opml"),
+  /** Native Save As dialog; returns the saved path, or null when cancelled. */
+  saveTextFile: (args: {
+    content: string;
+    defaultName: string;
+    filterName: string;
+    extensions: string[];
+  }) =>
+    invoke<string | null>("save_text_file", {
+      content: args.content,
+      defaultName: args.defaultName,
+      filterName: args.filterName,
+      extensions: args.extensions,
+    }),
 
   validateAccount: (
     kind: AccountKind,

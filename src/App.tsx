@@ -964,8 +964,13 @@ export default function App() {
   const exportOpml = async () => {
     try {
       const xml = await api.exportOpml();
-      await navigator.clipboard.writeText(xml);
-      notify("OPML 已复制到剪贴板");
+      const path = await api.saveTextFile({
+        content: xml,
+        defaultName: "dews-subscriptions.opml",
+        filterName: "OPML",
+        extensions: ["opml", "xml"],
+      });
+      if (path) notify("OPML 已保存");
     } catch (e) {
       notify(String(e), true);
     }

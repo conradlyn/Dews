@@ -2081,6 +2081,38 @@ pub fn export_opml(state: State<'_, AppState>) -> Result<String, String> {
     Ok(opml::export(&feeds, &groups))
 }
 
+/// Show a native "Save As" dialog and write `content` to the chosen path.
+/// Returns the saved path, or `None` when the user cancels. Desktop-only
+/// (macOS / Windows), which is all this reader ships for; `blocking_save_file`
+/// must run off the main thread, so this command is async.
+#[tauri::command]
+pub async fn save_text_file(
+    app: tauri::AppHandle,
+    content: String,
+    default_name: String,
+    filter_name: String,
+    extensions: Vec<String>,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let ext_refs: Vec<&str> = extensions.iter().map(|s| s.as_str()).collect();
+    let picked = app
+        .dialog()
+        .file()
+        .set_file_name(default_name)
+        .add_filter(filter_name, &ext_refs)
+        .blocking_save_file();
+
+    let Some(file_path) = picked else {
+        return Ok(None);
+    };
+    let path = file_path
+        .into_path()
+        .map_err(|e| format!("无法解析保存路径：{e}"))?;
+    std::fs::write(&path, content.as_bytes()).map_err(|e| format!("写入文件失败：{e}"))?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
 /// The feeds and groups that belong to the active account.
 fn account_scope(data: &AppData) -> (Vec<Feed>, Vec<FeedGroup>) {
     match active_account_id(data) {

@@ -70,6 +70,36 @@ function FontSelect({
   );
 }
 
+const SETTINGS_FORMAT = "dews-settings";
+
+// Keep only keys that already exist in the current settings, with a matching
+// value type. This lets a settings file be applied wholesale while a broken or
+// hand-edited file can never inject unknown fields or corrupt the app state.
+function sanitizeSettings(raw: unknown, base: AppSettings): Partial<AppSettings> | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const src = raw as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  const enums: Record<string, string[]> = {
+    button_style: ["icon-text", "icon"],
+    toc_mode: ["auto", "button", "off"],
+  };
+  for (const key of Object.keys(base)) {
+    if (!(key in src)) continue;
+    const value = src[key];
+    const sample = (base as unknown as Record<string, unknown>)[key];
+    if (key in enums) {
+      if (typeof value === "string" && enums[key].includes(value)) out[key] = value;
+    } else if (typeof sample === "number") {
+      if (typeof value === "number" && Number.isFinite(value)) out[key] = value;
+    } else if (typeof sample === "boolean") {
+      if (typeof value === "boolean") out[key] = value;
+    } else if (typeof sample === "string" && typeof value === "string") {
+      out[key] = value;
+    }
+  }
+  return out as Partial<AppSettings>;
+}
+
 export default function SettingsDialog({
   settings,
   fonts,
@@ -96,6 +126,7 @@ export default function SettingsDialog({
 }: Props) {
   const [category, setCategory] = useState<Category>("appearance");
   const fileInput = useRef<HTMLInputElement | null>(null);
+  const settingsFileInput = useRef<HTMLInputElement | null>(null);
   const [newGroupName, setNewGroupName] = useState("");
   const [draftNames, setDraftNames] = useState<Record<string, string>>({});
 
@@ -133,6 +164,46 @@ export default function SettingsDialog({
       if (success) notify(success);
     } catch (e) {
       notify(String(e), true);
+    }
+  };
+
+  const exportSettings = async () => {
+    try {
+      const payload = JSON.stringify(
+        { format: SETTINGS_FORMAT, version: 1, settings },
+        null,
+        2,
+      );
+      const path = await api.saveTextFile({
+        content: payload,
+        defaultName: "dews-settings.json",
+        filterName: "JSON",
+        extensions: ["json"],
+      });
+      if (path) notify("设置已导出");
+    } catch (e) {
+      notify(String(e), true);
+    }
+  };
+
+  const importSettings = async (file: File) => {
+    try {
+      const parsed: unknown = JSON.parse(await file.text());
+      // Accept both our own { format, version, settings } wrapper and a bare
+      // settings object, so hand-edited / older files still work.
+      const candidate =
+        parsed && typeof parsed === "object" && "settings" in parsed
+          ? (parsed as { settings: unknown }).settings
+          : parsed;
+      const patch = sanitizeSettings(candidate, settings);
+      if (!patch || Object.keys(patch).length === 0) {
+        notify("文件中没有可识别的设置", true);
+        return;
+      }
+      onChange(patch);
+      notify("设置已导入并生效");
+    } catch (e) {
+      notify(`导入设置失败：${String(e)}`, true);
     }
   };
 
@@ -302,20 +373,6 @@ export default function SettingsDialog({
                   />
 
                   <div className="group-title">文章列表</div>
-                  <label>字体</label>
-                  <FontSelect
-                    value={settings.article_font_family}
-                    fonts={fonts}
-                    onSelect={(v) => onChange({ article_font_family: v })}
-                  />
-                  <label>字号（px）</label>
-                  <input
-                    type="number"
-                    min={10}
-                    max={22}
-                    value={settings.article_font_size}
-                    onChange={(e) => onChange({ article_font_size: Number(e.target.value) })}
-                  />
                   <label>标题字体</label>
                   <FontSelect
                     value={settings.article_title_font_family}
@@ -338,6 +395,20 @@ export default function SettingsDialog({
                       onChange={(e) => onChange({ article_title_bold: e.target.checked })}
                     />
                   </div>
+                  <label>摘要字体</label>
+                  <FontSelect
+                    value={settings.article_font_family}
+                    fonts={fonts}
+                    onSelect={(v) => onChange({ article_font_family: v })}
+                  />
+                  <label>摘要字号（px）</label>
+                  <input
+                    type="number"
+                    min={10}
+                    max={22}
+                    value={settings.article_font_size}
+                    onChange={(e) => onChange({ article_font_size: Number(e.target.value) })}
+                  />
                   <label>摘要行数</label>
                   <select
                     value={settings.summary_lines}
@@ -359,20 +430,6 @@ export default function SettingsDialog({
                   </select>
 
                   <div className="group-title">阅读视图</div>
-                  <label>正文字体</label>
-                  <FontSelect
-                    value={settings.reading_font_family}
-                    fonts={fonts}
-                    onSelect={(v) => onChange({ reading_font_family: v })}
-                  />
-                  <label>正文字号（px）</label>
-                  <input
-                    type="number"
-                    min={12}
-                    max={26}
-                    value={settings.font_size}
-                    onChange={(e) => onChange({ font_size: Number(e.target.value) })}
-                  />
                   <label>标题字体</label>
                   <FontSelect
                     value={settings.reading_title_font_family}
@@ -395,6 +452,20 @@ export default function SettingsDialog({
                       onChange={(e) => onChange({ reading_title_bold: e.target.checked })}
                     />
                   </div>
+                  <label>正文字体</label>
+                  <FontSelect
+                    value={settings.reading_font_family}
+                    fonts={fonts}
+                    onSelect={(v) => onChange({ reading_font_family: v })}
+                  />
+                  <label>正文字号（px）</label>
+                  <input
+                    type="number"
+                    min={12}
+                    max={26}
+                    value={settings.font_size}
+                    onChange={(e) => onChange({ font_size: Number(e.target.value) })}
+                  />
                   <label>两边空白（px）</label>
                   <input
                     type="number"
@@ -702,6 +773,33 @@ export default function SettingsDialog({
                       }}
                     />
                   </div>
+
+                  <label>设置</label>
+                  <div className="field-row">
+                    <button
+                      className="tool-btn"
+                      onClick={() => settingsFileInput.current?.click()}
+                    >
+                      导入设置
+                    </button>
+                    <button className="tool-btn" onClick={() => void exportSettings()}>
+                      导出设置
+                    </button>
+                    <input
+                      ref={settingsFileInput}
+                      type="file"
+                      accept=".json,application/json"
+                      style={{ display: "none" }}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) void importSettings(file);
+                        e.target.value = "";
+                      }}
+                    />
+                  </div>
+                  <p className="about-hint">
+                    设置以 JSON 文件保存，包含外观、字体、布局等全部选项，Mac 与 Windows 通用。
+                  </p>
                 </>
               )}
 

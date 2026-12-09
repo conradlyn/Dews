@@ -7,6 +7,7 @@ pub mod desktop;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(commands::AppState::new())
         .setup(|_app| {
@@ -48,6 +49,7 @@ pub fn run() {
             commands::set_feed_group,
             commands::import_opml,
             commands::export_opml,
+            commands::save_text_file,
             commands::validate_account,
             commands::save_account,
             commands::switch_account,

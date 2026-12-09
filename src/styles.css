@@ -1608,11 +1608,14 @@ body.splitter-idle .splitter { cursor: default !important; }
   flex: 0 0 1.2px;
   width: 1.2px;
   height: 100%;
+  /* Fade in across the whole title-bar segment, so on hover the red line
+     tapers away at the very top of the window instead of being a solid line
+     slammed into the window edge. It reaches full colour at the bottom, where
+     it meets the pane splitter's solid top; together they form one continuous
+     tapered line fading out at both ends. */
   background: linear-gradient(
     to bottom,
     transparent 0%,
-    transparent 12%,
-    var(--sep-color) 32%,
     var(--sep-color) 100%
   );
   /* No box-shadow here: the splitter's radial shadow already extends up over

@@ -16,7 +16,7 @@ fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUNDLE="$ROOT/src-tauri/target/release/bundle"
 APP="$BUNDLE/macos/Dews.app"
-DMG="$BUNDLE/dmg/Dews_1.4.1_aarch64.dmg"
+DMG="$BUNDLE/dmg/Dews_1.4.2_aarch64.dmg"
 
 cd "$ROOT"
 npx tauri build --bundles app
