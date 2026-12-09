@@ -641,9 +641,11 @@ button:hover:not(:disabled) svg { color: var(--icon-hover); }
   background: var(--bg);
 }
 
-/* The hairline itself tapers quickly: full 1.2px through the middle, already
-   near-invisible by 20% from either end. A gradient keeps ::after's oversized
-   hit area intact, unlike masking the element. */
+/* Both ends taper in from the outermost edges of the workspace: fully
+   transparent at the very top and bottom, reaching solid colour 90px in from
+   each edge. Shared by Windows (overlay bar) and macOS (native bar) so the
+   hairline looks identical on both. A gradient keeps ::after's oversized hit
+   area intact, unlike masking the element. */
 .splitter {
   --splitter-color: var(--border-soft);
   flex: 0 0 1.2px;
@@ -651,11 +653,9 @@ button:hover:not(:disabled) svg { color: var(--icon-hover); }
   cursor: col-resize;
   background: linear-gradient(
     to bottom,
-    transparent 0%,
-    transparent 18%,
-    var(--splitter-color) 30%,
-    var(--splitter-color) 70%,
-    transparent 82%,
+    transparent 0,
+    var(--splitter-color) 90px,
+    var(--splitter-color) calc(100% - 90px),
     transparent 100%
   );
   /* Same level as the overlay title bar and the modal backdrop. DOM order
@@ -687,21 +687,6 @@ button:hover:not(:disabled) svg { color: var(--icon-hover); }
 }
 .splitter:hover, .splitter.dragging {
   --splitter-color: var(--icon-hover);
-}
-/* Windows: this splitter spans the full window height and paints over the
-   title-bar continuation (same z-index, later in the DOM), so it owns the whole
-   visible line. Both ends taper in from the window's outermost edges: fully
-   transparent at the very top (0) and very bottom (100%), reaching solid
-   colour 30px in from each edge. Symmetric so the red hover line never looks
-   like it overshoots the border at either end. */
-.win-overlay .splitter {
-  background: linear-gradient(
-    to bottom,
-    transparent 0,
-    var(--splitter-color) 30px,
-    var(--splitter-color) calc(100% - 30px),
-    transparent 100%
-  );
 }
 /* Right after a drag ends, keep the pointer a normal arrow until the user
    actually moves the mouse again; only then show the col-resize affordance. */
@@ -1606,9 +1591,9 @@ body.splitter-idle .splitter { cursor: default !important; }
   background: var(--btn-bg-hover);
 }
 /* Transparent hover anchors aligned with the two workspace splitters. The
-   visible hairline is painted by the full-height .win-overlay .splitter, which
-   sits at the same z-index but later in the DOM and would cover anything drawn
-   here. Painting a line in both places only doubles its colour, so these are
+   visible hairline is painted by the full-height .splitter, which sits at the
+   same z-index but later in the DOM and would cover anything drawn here.
+   Painting a line in both places only doubles its colour, so these are
    invisible; they exist so hovering the title-bar segment still lights the
    matching splitter through the :has() rules below. */
 .win-titlebar-sep {
