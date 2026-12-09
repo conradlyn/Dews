@@ -688,14 +688,18 @@ button:hover:not(:disabled) svg { color: var(--icon-hover); }
 .splitter:hover, .splitter.dragging {
   --splitter-color: var(--icon-hover);
 }
-/* Windows continues the same line through the 30px overlay title bar, so the
-   pane splitter stays solid at its top and only fades toward the bottom. */
+/* Windows: this splitter spans the full window height and paints over the
+   title-bar continuation (same z-index, later in the DOM), so it owns the whole
+   visible line. Both ends taper in from the window's outermost edges: fully
+   transparent at the very top (0) and very bottom (100%), reaching solid
+   colour 30px in from each edge. Symmetric so the red hover line never looks
+   like it overshoots the border at either end. */
 .win-overlay .splitter {
   background: linear-gradient(
     to bottom,
-    var(--splitter-color) 0%,
-    var(--splitter-color) 68%,
-    transparent 82%,
+    transparent 0,
+    var(--splitter-color) 30px,
+    var(--splitter-color) calc(100% - 30px),
     transparent 100%
   );
 }
@@ -1601,25 +1605,18 @@ body.splitter-idle .splitter { cursor: default !important; }
 .win-titlebar-feed-actions .app-menu-trigger:hover {
   background: var(--btn-bg-hover);
 }
-/* Hairlines that continue the two workspace splitters up to the very top of
-   the window, so the title bar and the panes read as one unbroken surface. */
+/* Transparent hover anchors aligned with the two workspace splitters. The
+   visible hairline is painted by the full-height .win-overlay .splitter, which
+   sits at the same z-index but later in the DOM and would cover anything drawn
+   here. Painting a line in both places only doubles its colour, so these are
+   invisible; they exist so hovering the title-bar segment still lights the
+   matching splitter through the :has() rules below. */
 .win-titlebar-sep {
   --sep-color: var(--border-soft);
   flex: 0 0 1.2px;
   width: 1.2px;
   height: 100%;
-  /* Fade in across the whole title-bar segment, so on hover the red line
-     tapers away at the very top of the window instead of being a solid line
-     slammed into the window edge. It reaches full colour at the bottom, where
-     it meets the pane splitter's solid top; together they form one continuous
-     tapered line fading out at both ends. */
-  background: linear-gradient(
-    to bottom,
-    transparent 0%,
-    var(--sep-color) 100%
-  );
-  /* No box-shadow here: the splitter's radial shadow already extends up over
-     the title bar, and a uniform shadow would break the end-to-end fade. */
+  background: transparent;
 }
 /* Keep the title-bar continuation in sync with the workspace splitter: hovering
    or dragging either segment highlights the full vertical line. */

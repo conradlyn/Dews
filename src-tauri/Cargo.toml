@@ -1,6 +1,6 @@
 [package]
 name = "dews"
-version = "1.4.2"
+version = "1.4.3"
 description = "Dews — 桌面 RSS 阅读器"
 authors = ["conradlyn"]
 license = "MIT"
