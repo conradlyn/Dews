@@ -1062,6 +1062,13 @@ body.splitter-idle .splitter { cursor: default !important; }
   background: var(--border-soft);
   border: 1px solid var(--border-soft);
 }
+/* Selected rows switch to a dark fill, which turns the soft thumbnail border
+   into a bright white frame. Keep the border width so nothing shifts. */
+.article-row.selected .thumb,
+.article-row.selected:hover .thumb {
+  border-color: transparent;
+  background: transparent;
+}
 /* The list star is a glyph toggle, not a button: no fill or border. */
 .article-row .star {
   border: 0;
