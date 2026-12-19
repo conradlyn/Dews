@@ -24,6 +24,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap,
             commands::save_settings,
+            commands::apply_filter_rules,
             commands::get_fonts,
             commands::is_portable,
             commands::is_windows,

@@ -56,8 +56,17 @@ export interface Article {
   thumbnail_url: string | null;
 }
 
+export type FilterAction = "hide" | "read" | "star";
+
+export interface FilterRule {
+  pattern: string;
+  action: FilterAction;
+}
+
 export interface AppSettings {
   dark_theme: boolean;
+  /** Three-state appearance preference; "" keeps the legacy dark_theme value. */
+  theme_mode: "light" | "dark" | "system" | "";
   font_size: number;
   feed_font_family: string;
   feed_font_size: number;
@@ -86,6 +95,8 @@ export interface AppSettings {
   /** Reading-pane outline: "auto" expands when wide, "button" hides behind a
    *  floating button, "off" disables it. */
   toc_mode: "auto" | "button" | "off";
+  /** Keyword rules applied to incoming articles. */
+  filter_rules: FilterRule[];
 }
 
 export interface AppData {

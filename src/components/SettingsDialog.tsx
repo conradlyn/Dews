@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type {
   Account,
@@ -6,13 +6,16 @@ import type {
   AppSettings,
   Feed,
   FeedGroup,
+  FilterRule,
   UpdateState,
 } from "../types";
 
-type Category = "appearance" | "sync" | "data" | "about";
+type Category = "appearance" | "reading" | "filters" | "sync" | "data" | "about";
 
 const CATEGORIES: { id: Category; label: string }[] = [
   { id: "appearance", label: "外观与字体" },
+  { id: "reading", label: "阅读" },
+  { id: "filters", label: "过滤规则" },
   { id: "sync", label: "账户与同步" },
   { id: "data", label: "导入与导出" },
   { id: "about", label: "关于" },
@@ -24,6 +27,41 @@ const KINDS: { value: AccountKind; label: string }[] = [
   { value: "GoogleReader", label: "Google Reader 兼容服务" },
 ];
 
+const KIND_LABELS: Record<AccountKind, string> = {
+  Local: "本地订阅",
+  FreshRSS: "FreshRSS",
+  GoogleReader: "Google Reader",
+};
+
+const APPEARANCE_DEFAULTS: Partial<AppSettings> = {
+  dark_theme: false,
+  theme_mode: "",
+  feed_font_family: "Microsoft YaHei",
+  feed_font_size: 13,
+  article_title_font_family: "Microsoft YaHei",
+  article_title_font_size: 13,
+  article_title_bold: true,
+  article_font_family: "Microsoft YaHei",
+  article_font_size: 13,
+  summary_lines: 2,
+  thumbnail_size: 1,
+};
+
+const READING_DEFAULTS: Partial<AppSettings> = {
+  reading_font_family: "Microsoft YaHei",
+  reading_title_font_family: "Microsoft YaHei",
+  reading_title_font_size: 19,
+  reading_title_bold: true,
+  font_size: 15,
+  reading_margin: 34,
+  reading_line_height: 1.85,
+  reading_indent: 0,
+  toc_mode: "auto",
+  mark_as_read_on_open: true,
+  mark_as_read_when_next: true,
+  filter: "all",
+};
+
 interface Props {
   settings: AppSettings;
   fonts: string[];
@@ -34,6 +72,8 @@ interface Props {
   groups: FeedGroup[];
   feeds: Feed[];
   onChange: (patch: Partial<AppSettings>) => void;
+  onApplyFilterRules: () => Promise<number>;
+  onSwitchAccount: (id: number) => void | Promise<void>;
   onCreateGroup: (name: string) => Promise<void>;
   onRenameGroup: (id: string, name: string) => Promise<void>;
   onReorderGroups: (ids: string[]) => Promise<void>;
@@ -70,6 +110,42 @@ function FontSelect({
   );
 }
 
+function RangeField({
+  value,
+  min,
+  max,
+  step = 1,
+  onChange,
+}: {
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <div className="range-row">
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+      />
+      <input
+        type="number"
+        className="range-num"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+      />
+    </div>
+  );
+}
+
 const SETTINGS_FORMAT = "dews-settings";
 
 // Keep only keys that already exist in the current settings, with a matching
@@ -82,11 +158,29 @@ function sanitizeSettings(raw: unknown, base: AppSettings): Partial<AppSettings>
   const enums: Record<string, string[]> = {
     button_style: ["icon-text", "icon"],
     toc_mode: ["auto", "button", "off"],
+    theme_mode: ["light", "dark", "system", ""],
   };
   for (const key of Object.keys(base)) {
     if (!(key in src)) continue;
     const value = src[key];
     const sample = (base as unknown as Record<string, unknown>)[key];
+    if (key === "filter_rules") {
+      if (Array.isArray(value)) {
+        out[key] = value
+          .filter(
+            (item): item is Record<string, unknown> =>
+              !!item && typeof item === "object" && !Array.isArray(item),
+          )
+          .map((item) => ({
+            pattern: typeof item.pattern === "string" ? item.pattern : "",
+            action: ["hide", "read", "star"].includes(String(item.action))
+              ? String(item.action)
+              : "hide",
+          }))
+          .filter((rule) => rule.pattern.trim() !== "");
+      }
+      continue;
+    }
     if (key in enums) {
       if (typeof value === "string" && enums[key].includes(value)) out[key] = value;
     } else if (typeof sample === "number") {
@@ -110,6 +204,8 @@ export default function SettingsDialog({
   groups,
   feeds,
   onChange,
+  onApplyFilterRules,
+  onSwitchAccount,
   onCreateGroup,
   onRenameGroup,
   onReorderGroups,
@@ -129,6 +225,56 @@ export default function SettingsDialog({
   const settingsFileInput = useRef<HTMLInputElement | null>(null);
   const [newGroupName, setNewGroupName] = useState("");
   const [draftNames, setDraftNames] = useState<Record<string, string>>({});
+  const [applyingRules, setApplyingRules] = useState(false);
+  const [confirmGroupId, setConfirmGroupId] = useState<string | null>(null);
+  const [pendingSettings, setPendingSettings] = useState<Partial<AppSettings> | null>(null);
+  const themeMode = settings.theme_mode || (settings.dark_theme ? "dark" : "light");
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const updateRule = (index: number, patch: Partial<FilterRule>) => {
+    onChange({
+      filter_rules: settings.filter_rules.map((rule, i) =>
+        i === index ? { ...rule, ...patch } : rule,
+      ),
+    });
+  };
+  const addRule = () =>
+    onChange({
+      filter_rules: [...settings.filter_rules, { pattern: "", action: "hide" }],
+    });
+  const removeRule = (index: number) =>
+    onChange({
+      filter_rules: settings.filter_rules.filter((_, i) => i !== index),
+    });
+  const invalidPattern = settings.filter_rules
+    .map((rule) => rule.pattern.trim())
+    .find((pattern) => {
+      if (!pattern) return false;
+      try {
+        new RegExp(pattern);
+        return false;
+      } catch {
+        return true;
+      }
+    });
+  const applyRules = () => {
+    setApplyingRules(true);
+    void onApplyFilterRules()
+      .then((count) =>
+        notify(
+          count > 0 ? `已应用规则，更新 ${count} 篇文章` : "规则已应用，没有文章需要变更",
+        ),
+      )
+      .catch((e) => notify(String(e), true))
+      .finally(() => setApplyingRules(false));
+  };
 
   const initialAccount = activeAccount ?? accounts[0] ?? null;
   const [selectedAccountId, setSelectedAccountId] = useState<number | null>(
@@ -141,7 +287,6 @@ export default function SettingsDialog({
   const [accountEndpoint, setAccountEndpoint] = useState(initialAccount?.endpoint ?? "");
   const [accountUsername, setAccountUsername] = useState(initialAccount?.username ?? "");
   const [accountPassword, setAccountPassword] = useState("");
-  const [accountActive, setAccountActive] = useState(initialAccount?.is_active ?? true);
   const [accountBusy, setAccountBusy] = useState(false);
   const [confirmAccountDelete, setConfirmAccountDelete] = useState(false);
 
@@ -200,8 +345,8 @@ export default function SettingsDialog({
         notify("文件中没有可识别的设置", true);
         return;
       }
-      onChange(patch);
-      notify("设置已导入并生效");
+      // Ask for confirmation before overwriting the current settings.
+      setPendingSettings(patch);
     } catch (e) {
       notify(`导入设置失败：${String(e)}`, true);
     }
@@ -214,7 +359,6 @@ export default function SettingsDialog({
     setAccountEndpoint(account.endpoint);
     setAccountUsername(account.username);
     setAccountPassword("");
-    setAccountActive(account.is_active);
     setConfirmAccountDelete(false);
   };
 
@@ -225,7 +369,6 @@ export default function SettingsDialog({
     setAccountEndpoint("");
     setAccountUsername("");
     setAccountPassword("");
-    setAccountActive(true);
     setConfirmAccountDelete(false);
   };
 
@@ -250,7 +393,11 @@ export default function SettingsDialog({
         endpoint: accountKind === "Local" ? "" : accountEndpoint,
         username: accountKind === "Local" ? "" : accountUsername,
         password: accountKind === "Local" ? "" : accountPassword,
-        is_active: accountActive,
+        // New accounts become current; edits keep whatever the list says.
+        is_active:
+          selectedAccountId === null
+            ? true
+            : (accounts.find((a) => a.id === selectedAccountId)?.is_active ?? false),
       });
       const saved =
         selectedAccountId === null
@@ -345,14 +492,27 @@ export default function SettingsDialog({
               {category === "appearance" && (
                 <>
                   <div className="group-title">主题</div>
-                  <label htmlFor="dark">深色主题</label>
+                  <label>外观</label>
                   <div className="field-row">
-                    <input
-                      id="dark"
-                      type="checkbox"
-                      checked={settings.dark_theme}
-                      onChange={(e) => onChange({ dark_theme: e.target.checked })}
-                    />
+                    <div className="segmented" role="group" aria-label="主题">
+                      {[
+                        { value: "light", label: "浅色" },
+                        { value: "dark", label: "深色" },
+                        { value: "system", label: "跟随系统" },
+                      ].map((mode) => (
+                        <button
+                          key={mode.value}
+                          type="button"
+                          className={`filter-chip${themeMode === mode.value ? " on" : ""}`}
+                          aria-pressed={themeMode === mode.value}
+                          onClick={() =>
+                            onChange({ theme_mode: mode.value as AppSettings["theme_mode"] })
+                          }
+                        >
+                          {mode.label}
+                        </button>
+                      ))}
+                    </div>
                     <span style={{ color: "var(--muted)", fontSize: 12 }}>正文与界面同步切换</span>
                   </div>
 
@@ -364,12 +524,11 @@ export default function SettingsDialog({
                     onSelect={(v) => onChange({ feed_font_family: v })}
                   />
                   <label>字号（px）</label>
-                  <input
-                    type="number"
+                  <RangeField
                     min={10}
                     max={22}
                     value={settings.feed_font_size}
-                    onChange={(e) => onChange({ feed_font_size: Number(e.target.value) })}
+                    onChange={(v) => onChange({ feed_font_size: v })}
                   />
 
                   <div className="group-title">文章列表</div>
@@ -380,12 +539,11 @@ export default function SettingsDialog({
                     onSelect={(v) => onChange({ article_title_font_family: v })}
                   />
                   <label>标题字号（px）</label>
-                  <input
-                    type="number"
+                  <RangeField
                     min={10}
                     max={24}
                     value={settings.article_title_font_size}
-                    onChange={(e) => onChange({ article_title_font_size: Number(e.target.value) })}
+                    onChange={(v) => onChange({ article_title_font_size: v })}
                   />
                   <label>标题粗体</label>
                   <div className="field-row">
@@ -402,12 +560,11 @@ export default function SettingsDialog({
                     onSelect={(v) => onChange({ article_font_family: v })}
                   />
                   <label>摘要字号（px）</label>
-                  <input
-                    type="number"
+                  <RangeField
                     min={10}
                     max={22}
                     value={settings.article_font_size}
-                    onChange={(e) => onChange({ article_font_size: Number(e.target.value) })}
+                    onChange={(v) => onChange({ article_font_size: v })}
                   />
                   <label>摘要行数</label>
                   <select
@@ -429,7 +586,28 @@ export default function SettingsDialog({
                     <option value={3}>大（整行，文字在下）</option>
                   </select>
 
+                  <div className="field-row span-all" style={{ justifyContent: "flex-end" }}>
+                    <button className="tool-btn" onClick={() => onChange(APPEARANCE_DEFAULTS)}>
+                      恢复默认
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {category === "reading" && (
+                <>
                   <div className="group-title">阅读视图</div>
+                  <div
+                    className="reading-preview span-all"
+                    style={{
+                      fontFamily: settings.reading_font_family,
+                      fontSize: settings.font_size,
+                      lineHeight: settings.reading_line_height,
+                      textIndent: settings.reading_indent ? `${settings.reading_indent}em` : undefined,
+                    }}
+                  >
+                    预览：这是一段正文示例，用于查看字体、字号、行距与段首缩进的效果。
+                  </div>
                   <label>标题字体</label>
                   <FontSelect
                     value={settings.reading_title_font_family}
@@ -437,12 +615,11 @@ export default function SettingsDialog({
                     onSelect={(v) => onChange({ reading_title_font_family: v })}
                   />
                   <label>标题字号（px）</label>
-                  <input
-                    type="number"
+                  <RangeField
                     min={12}
                     max={36}
                     value={settings.reading_title_font_size}
-                    onChange={(e) => onChange({ reading_title_font_size: Number(e.target.value) })}
+                    onChange={(v) => onChange({ reading_title_font_size: v })}
                   />
                   <label>标题粗体</label>
                   <div className="field-row">
@@ -459,37 +636,33 @@ export default function SettingsDialog({
                     onSelect={(v) => onChange({ reading_font_family: v })}
                   />
                   <label>正文字号（px）</label>
-                  <input
-                    type="number"
+                  <RangeField
                     min={12}
                     max={26}
                     value={settings.font_size}
-                    onChange={(e) => onChange({ font_size: Number(e.target.value) })}
+                    onChange={(v) => onChange({ font_size: v })}
                   />
-                  <label>两边空白（px）</label>
-                  <input
-                    type="number"
+                  <label>左右边距（px）</label>
+                  <RangeField
                     min={0}
                     max={200}
                     value={settings.reading_margin}
-                    onChange={(e) => onChange({ reading_margin: Number(e.target.value) })}
+                    onChange={(v) => onChange({ reading_margin: v })}
                   />
                   <label>行距（倍）</label>
-                  <input
-                    type="number"
+                  <RangeField
                     min={1}
                     max={3}
                     step={0.05}
                     value={settings.reading_line_height}
-                    onChange={(e) => onChange({ reading_line_height: Number(e.target.value) })}
+                    onChange={(v) => onChange({ reading_line_height: v })}
                   />
                   <label>段首缩进（字符）</label>
-                  <input
-                    type="number"
+                  <RangeField
                     min={0}
                     max={8}
                     value={settings.reading_indent}
-                    onChange={(e) => onChange({ reading_indent: Number(e.target.value) })}
+                    onChange={(v) => onChange({ reading_indent: v })}
                   />
                   <label>正文目录</label>
                   <select
@@ -499,10 +672,10 @@ export default function SettingsDialog({
                     }
                   >
                     <option value="auto">自动（够宽时展开）</option>
-                    <option value="button">自动隐藏（悬浮按钮）</option>
+                    <option value="button">仅悬浮按钮</option>
                     <option value="off">关闭</option>
                   </select>
-                  <p className="about-hint">
+                  <p className="about-hint span-all">
                     正文有三个以上标题时才生成目录；「自动」在阅读栏足够宽时直接展开，否则收成一个悬浮按钮。
                   </p>
                   <label>打开文章即已读</label>
@@ -521,6 +694,85 @@ export default function SettingsDialog({
                       onChange={(e) => onChange({ mark_as_read_when_next: e.target.checked })}
                     />
                   </div>
+                  <div className="group-title">文章列表</div>
+                  <label>默认显示</label>
+                  <select
+                    value={settings.filter}
+                    onChange={(e) => onChange({ filter: e.target.value })}
+                  >
+                    <option value="all">全部</option>
+                    <option value="unread">仅未读</option>
+                    <option value="read">仅已读</option>
+                  </select>
+                  <div className="field-row span-all" style={{ justifyContent: "flex-end" }}>
+                    <button className="tool-btn" onClick={() => onChange(READING_DEFAULTS)}>
+                      恢复默认
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {category === "filters" && (
+                <>
+                  <div className="group-title">过滤规则</div>
+                  <p className="about-hint span-all" style={{ margin: 0 }}>
+                    新文章标题、摘要或正文命中正则时自动执行动作（不区分大小写）。修改对之后同步的文章立即生效；已有文章请点「应用到现有文章」。
+                  </p>
+                  <div className="field-row manage-list span-all">
+                    {settings.filter_rules.map((rule, index) => (
+                      <div className="manage-row" key={index}>
+                        <input
+                          type="text"
+                          className="grow"
+                          placeholder="关键词或正则，例如：促销|优惠"
+                          value={rule.pattern}
+                          onChange={(e) => updateRule(index, { pattern: e.target.value })}
+                        />
+                        <select
+                          value={rule.action}
+                          onChange={(e) =>
+                            updateRule(index, {
+                              action: e.target.value as FilterRule["action"],
+                            })
+                          }
+                        >
+                          <option value="hide">隐藏</option>
+                          <option value="read">标为已读</option>
+                          <option value="star">加星标</option>
+                        </select>
+                        <button
+                          className="tool-btn icon"
+                          title="删除规则"
+                          onClick={() => removeRule(index)}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                    {settings.filter_rules.length === 0 && (
+                      <span style={{ color: "var(--muted)", fontSize: 12 }}>暂无过滤规则</span>
+                    )}
+                  </div>
+                  <div className="field-row span-all">
+                    <button className="tool-btn" onClick={addRule}>
+                      + 添加规则
+                    </button>
+                    <button
+                      className="tool-btn"
+                      disabled={applyingRules}
+                      onClick={applyRules}
+                    >
+                      {applyingRules ? "应用中…" : "应用到现有文章"}
+                    </button>
+                  </div>
+                  {invalidPattern && (
+                    <p
+                      className="about-hint span-all"
+                      style={{ margin: 0, color: "var(--danger)" }}
+                    >
+                      规则「{invalidPattern}」不是有效的正则表达式，不会生效。
+                    </p>
+                  )}
                 </>
               )}
 
@@ -534,9 +786,23 @@ export default function SettingsDialog({
                         className={`account-item${selectedAccountId === account.id ? " on" : ""}`}
                         onClick={() => selectAccount(account)}
                       >
-                        <span className="name">{account.name || account.kind}</span>
-                        <span className="kind">{account.kind}</span>
-                        {account.is_active && <span className="kind">当前</span>}
+                        <span className="name">{account.name || KIND_LABELS[account.kind]}</span>
+                        <span className="kind">{KIND_LABELS[account.kind]}</span>
+                        {account.is_active ? (
+                          <span className="kind">当前</span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={accountBusy}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              selectAccount(account);
+                              void onSwitchAccount(account.id);
+                            }}
+                          >
+                            切换
+                          </button>
+                        )}
                       </div>
                     ))}
                     <button
@@ -595,17 +861,6 @@ export default function SettingsDialog({
                       />
                     </>
                   )}
-                  <label>设为当前账户</label>
-                  <div className="field-row">
-                    <input
-                      type="checkbox"
-                      checked={accountActive}
-                      onChange={(e) => setAccountActive(e.target.checked)}
-                    />
-                    <span style={{ color: "var(--muted)", fontSize: 12 }}>
-                      本地账户读取本机订阅；远程账户通过 Google Reader API 同步
-                    </span>
-                  </div>
                   <div className="field-row account-actions">
                     {selectedAccountId !== null && (
                       <button
@@ -646,16 +901,6 @@ export default function SettingsDialog({
                     value={settings.sync_interval_minutes}
                     onChange={(e) => onChange({ sync_interval_minutes: Number(e.target.value) })}
                   />
-                  <label>默认筛选</label>
-                  <select
-                    value={settings.filter}
-                    onChange={(e) => onChange({ filter: e.target.value })}
-                  >
-                    <option value="all">全部</option>
-                    <option value="unread">仅未读</option>
-                    <option value="read">仅已读</option>
-                  </select>
-
                   {isLocal && (
                     <>
                       <div className="group-title">订阅源分组</div>
@@ -707,13 +952,22 @@ export default function SettingsDialog({
                               ↓
                             </button>
                             <button
-                              className="tool-btn icon"
-                              title="删除分组"
-                              onClick={() =>
-                                void runAction(() => onDeleteGroup(group.id), "分组已删除")
+                              className={
+                                confirmGroupId === group.id ? "tool-btn" : "tool-btn icon"
                               }
+                              title={
+                                confirmGroupId === group.id ? "再次点击确认删除" : "删除分组"
+                              }
+                              onClick={() => {
+                                if (confirmGroupId === group.id) {
+                                  setConfirmGroupId(null);
+                                  void runAction(() => onDeleteGroup(group.id), "分组已删除");
+                                } else {
+                                  setConfirmGroupId(group.id);
+                                }
+                              }}
                             >
-                              ×
+                              {confirmGroupId === group.id ? "确认删除" : "×"}
                             </button>
                           </div>
                         ))}
@@ -747,6 +1001,11 @@ export default function SettingsDialog({
                         )}
                       </div>
                     </>
+                  )}
+                  {!isLocal && (
+                    <p className="about-hint span-all" style={{ margin: 0 }}>
+                      订阅源分组仅适用于本地账户；远程账户的分类由服务器管理。
+                    </p>
                   )}
                 </>
               )}
@@ -797,9 +1056,29 @@ export default function SettingsDialog({
                       }}
                     />
                   </div>
-                  <p className="about-hint">
+                  <p className="about-hint span-all" style={{ margin: 0 }}>
                     设置以 JSON 文件保存，包含外观、字体、布局等全部选项，Mac 与 Windows 通用。
                   </p>
+                  {pendingSettings && (
+                    <div className="field-row span-all">
+                      <span style={{ color: "var(--muted)", fontSize: 12 }}>
+                        将导入 {Object.keys(pendingSettings).length} 项设置并覆盖当前值
+                      </span>
+                      <button className="tool-btn" onClick={() => setPendingSettings(null)}>
+                        取消
+                      </button>
+                      <button
+                        className="tool-btn primary"
+                        onClick={() => {
+                          onChange(pendingSettings);
+                          setPendingSettings(null);
+                          notify("设置已导入并生效");
+                        }}
+                      >
+                        确认导入
+                      </button>
+                    </div>
+                  )}
                 </>
               )}
 
@@ -872,8 +1151,12 @@ export default function SettingsDialog({
             </div>
           </div>
         </div>
-        <div className="modal-foot">
-          <button className="tool-btn primary" onClick={onClose}>完成</button>
+        <div
+          className="modal-foot"
+          style={{ justifyContent: "space-between", alignItems: "center" }}
+        >
+          <span style={{ color: "var(--muted)", fontSize: 12 }}>更改会自动保存</span>
+          <button className="tool-btn primary" onClick={onClose}>关闭</button>
         </div>
       </div>
     </div>

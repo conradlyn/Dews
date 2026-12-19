@@ -7,8 +7,8 @@ use crate::data::greader::{self, GReaderItem, GoogleReaderClient};
 use crate::data::html;
 use crate::data::images;
 use crate::data::model::{
-    Account, AccountKind, AppData, AppSettings, Article, Feed, FeedGroup, PendingMark,
-    PendingSubscription, new_id,
+    Account, AccountKind, AppData, AppSettings, Article, Feed, FeedGroup, FilterRule,
+    PendingMark, PendingSubscription, new_id,
 };
 use crate::data::opml;
 use crate::data::rss::{self, ParsedFeed};
@@ -240,6 +240,133 @@ fn article_view(a: &Article) -> ArticleView {
         snippet,
         thumbnail_url: a.thumbnail_url.clone(),
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RuleAction {
+    Hide,
+    Read,
+    Star,
+}
+
+struct CompiledRule {
+    re: regex::Regex,
+    action: RuleAction,
+}
+
+/// Compile the user's keyword rules once per pass. Invalid patterns and
+/// unknown actions are skipped instead of aborting the sync.
+fn compile_filter_rules(rules: &[FilterRule]) -> Vec<CompiledRule> {
+    rules
+        .iter()
+        .filter_map(|rule| {
+            let pattern = rule.pattern.trim();
+            if pattern.is_empty() {
+                return None;
+            }
+            let action = match rule.action.as_str() {
+                "hide" => RuleAction::Hide,
+                "read" => RuleAction::Read,
+                "star" => RuleAction::Star,
+                _ => return None,
+            };
+            regex::RegexBuilder::new(pattern)
+                .case_insensitive(true)
+                .build()
+                .ok()
+                .map(|re| CompiledRule { re, action })
+        })
+        .collect()
+}
+
+fn rule_matches(article: &Article, re: &regex::Regex) -> bool {
+    re.is_match(&article.title)
+        || article.snippet.as_deref().is_some_and(|s| re.is_match(s))
+        || article.content_text.as_deref().is_some_and(|t| re.is_match(t))
+}
+
+/// Apply rules to a freshly ingested article. Returns whether a read / star
+/// rule matched, so remote callers can queue the corresponding pending mark.
+fn apply_rules_on_ingest(article: &mut Article, rules: &[CompiledRule]) -> (bool, bool) {
+    let mut matched_read = false;
+    let mut matched_star = false;
+    for rule in rules {
+        if !rule_matches(article, &rule.re) {
+            continue;
+        }
+        match rule.action {
+            RuleAction::Hide => article.is_archived = true,
+            RuleAction::Read => {
+                article.is_read = true;
+                matched_read = true;
+            }
+            RuleAction::Star => {
+                article.is_starred = true;
+                matched_star = true;
+            }
+        }
+    }
+    (matched_read, matched_star)
+}
+
+/// Re-evaluate keyword rules against every stored article. Hide rules are
+/// recomputed from scratch so removing a rule restores its articles; read and
+/// star rules only ever escalate.
+#[tauri::command]
+pub fn apply_filter_rules(state: State<'_, AppState>) -> Result<usize, String> {
+    let mut data = state.lock()?;
+    let rules = compile_filter_rules(&data.settings.filter_rules);
+    let remote_accounts: HashMap<i32, AccountKind> =
+        data.accounts.iter().map(|a| (a.id, a.kind)).collect();
+    let mut changed = 0usize;
+    let mut to_queue: Vec<(String, bool, bool)> = Vec::new();
+    for article in data.articles.iter_mut() {
+        let hidden = rules
+            .iter()
+            .any(|r| r.action == RuleAction::Hide && rule_matches(article, &r.re));
+        if article.is_archived != hidden {
+            article.is_archived = hidden;
+            changed += 1;
+        }
+        let read_hit = rules
+            .iter()
+            .any(|r| r.action == RuleAction::Read && rule_matches(article, &r.re));
+        let star_hit = rules
+            .iter()
+            .any(|r| r.action == RuleAction::Star && rule_matches(article, &r.re));
+        let mut became_read = false;
+        let mut became_star = false;
+        if read_hit && !article.is_read {
+            article.is_read = true;
+            became_read = true;
+            changed += 1;
+        }
+        if star_hit && !article.is_starred {
+            article.is_starred = true;
+            became_star = true;
+            changed += 1;
+        }
+        if (became_read || became_star)
+            && remote_accounts
+                .get(&article.account_id)
+                .is_some_and(|kind| *kind != AccountKind::Local)
+            && !article.remote_id.is_empty()
+        {
+            to_queue.push((article.id.clone(), became_read, became_star));
+        }
+    }
+    for (id, read, star) in to_queue {
+        queue_pending_mark(
+            &mut data,
+            &id,
+            read.then_some(true),
+            star.then_some(true),
+        );
+    }
+    if changed > 0 {
+        state.persist(&data)?;
+    }
+    Ok(changed)
 }
 
 #[tauri::command]
@@ -1488,7 +1615,7 @@ pub async fn sync_subscriptions(state: State<'_, AppState>) -> Result<SyncPlan, 
 
 /// Phase 2: synchronize one feed. The server's read/starred flags win.
 async fn sync_feed_inner(state: &AppState, feed_id: &str) -> FeedSyncResult {
-    let (feed, account) = {
+    let (feed, account, rules) = {
         let data = match state.lock() {
             Ok(d) => d,
             Err(e) => {
@@ -1515,7 +1642,8 @@ async fn sync_feed_inner(state: &AppState, feed_id: &str) -> FeedSyncResult {
             };
         };
         let account = data.accounts.iter().find(|a| a.id == feed.account_id).cloned();
-        (feed, account)
+        let rules = compile_filter_rules(&data.settings.filter_rules);
+        (feed, account, rules)
     };
     let mut result = FeedSyncResult {
         feed_id: feed.id.clone(),
@@ -1569,7 +1697,8 @@ async fn sync_feed_inner(state: &AppState, feed_id: &str) -> FeedSyncResult {
                         result.total = parsed.items.len();
                         let before = flag_snapshot(&data, &feed.id);
                         for item in &parsed.items {
-                            let article = article_from_parsed(account.id, &feed, item);
+                            let mut article = article_from_parsed(account.id, &feed, item);
+                            apply_rules_on_ingest(&mut article, &rules);
                             if upsert_article(&mut data, article) {
                                 added += 1;
                             }
@@ -1627,9 +1756,17 @@ async fn sync_feed_inner(state: &AppState, feed_id: &str) -> FeedSyncResult {
                 let mut data = state.lock()?;
                 let before = flag_snapshot(&data, &feed.id);
                 for item in &items {
-                    let article = article_from_greader(account.id, &feed.id, item);
+                    let mut article = article_from_greader(account.id, &feed.id, item);
+                    let (rule_read, rule_star) = apply_rules_on_ingest(&mut article, &rules);
+                    let article_id = article.id.clone();
                     if upsert_article_synced(&mut data, article, Some(&pending_ids)) {
                         added += 1;
+                        if rule_read {
+                            queue_pending_mark(&mut data, &article_id, Some(true), None);
+                        }
+                        if rule_star {
+                            queue_pending_mark(&mut data, &article_id, None, Some(true));
+                        }
                     }
                 }
                 if complete {
@@ -1799,8 +1936,10 @@ async fn add_feed_inner(
         .collect();
 
     let mut data = state.lock()?;
+    let rules = compile_filter_rules(&data.settings.filter_rules);
     data.feeds.push(feed.clone());
-    for article in articles {
+    for mut article in articles {
+        apply_rules_on_ingest(&mut article, &rules);
         upsert_article(&mut data, article);
     }
     if remote {
@@ -2265,6 +2404,60 @@ pub fn open_external(url: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyword_rules_match_case_insensitively_and_apply_actions() {
+        let rules = compile_filter_rules(&[
+            FilterRule {
+                pattern: "促销|优惠".to_string(),
+                action: "hide".to_string(),
+            },
+            FilterRule {
+                pattern: "release".to_string(),
+                action: "read".to_string(),
+            },
+            FilterRule {
+                pattern: "important".to_string(),
+                action: "star".to_string(),
+            },
+        ]);
+        let mut article = Article {
+            title: "New RELEASE notes".to_string(),
+            snippet: Some("含重要 IMPORTANT 信息".to_string()),
+            ..Article::default()
+        };
+        let (read, star) = apply_rules_on_ingest(&mut article, &rules);
+        assert!(read && star);
+        assert!(article.is_read && article.is_starred);
+        assert!(!article.is_archived);
+
+        let mut promo = Article {
+            title: "今日促销".to_string(),
+            ..Article::default()
+        };
+        let (read, star) = apply_rules_on_ingest(&mut promo, &rules);
+        assert!(!read && !star);
+        assert!(promo.is_archived);
+    }
+
+    #[test]
+    fn invalid_keyword_rules_are_ignored() {
+        let rules = compile_filter_rules(&[
+            FilterRule {
+                pattern: "(".to_string(),
+                action: "hide".to_string(),
+            },
+            FilterRule {
+                pattern: "ok".to_string(),
+                action: "bogus".to_string(),
+            },
+            FilterRule {
+                pattern: "   ".to_string(),
+                action: "hide".to_string(),
+            },
+        ]);
+        assert!(rules.is_empty());
+    }
 
     #[test]
     fn reorder_groups_only_touches_owned_account() {

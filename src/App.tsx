@@ -73,6 +73,17 @@ export default function App() {
   const [isWindows, setIsWindows] = useState(false);
   const [listScrolled, setListScrolled] = useState(false);
   const [readingScrolled, setReadingScrolled] = useState(false);
+  const [systemDark, setSystemDark] = useState(
+    () => window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false,
+  );
+
+  useEffect(() => {
+    const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
+    if (!mq) return;
+    const onChange = (event: MediaQueryListEvent) => setSystemDark(event.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
   // The plugin's Update handle owns a Rust-side resource, so it cannot live in
   // React state; only its serialisable description does.
   const pendingUpdate = useRef<Update | null>(null);
@@ -182,10 +193,30 @@ export default function App() {
     );
   }, []);
 
+  // Resolve the three-state theme preference into the boolean `dark_theme`
+  // consumed by the shell, native window chrome and reading CSS.
+  useEffect(() => {
+    const mode = data?.settings.theme_mode;
+    const dark = data?.settings.dark_theme;
+    if (mode !== "light" && mode !== "dark" && mode !== "system") return;
+    const wantDark = mode === "dark" || (mode === "system" && systemDark);
+    if (dark !== undefined && dark !== wantDark) patchSettings({ dark_theme: wantDark });
+  }, [data?.settings.theme_mode, data?.settings.dark_theme, systemDark, patchSettings]);
+
   const refresh = useCallback(async () => {
     const fresh = await api.bootstrap();
     setData((prev) => (prev ? { ...fresh, settings: prev.settings } : fresh));
   }, []);
+
+  const applyFilterRules = useCallback(async () => {
+    if (!data) return 0;
+    // Flush the debounced settings save first so Rust evaluates the rules
+    // currently shown in the dialog, not a stale copy.
+    await api.saveSettings(data.settings);
+    const changed = await api.applyFilterRules();
+    await refresh();
+    return changed;
+  }, [data, refresh]);
 
   // Fold one feed's sync outcome into the local copy. This is what makes the
   // unread counters and the list move while the remaining feeds are still
@@ -240,7 +271,9 @@ export default function App() {
     () =>
       data
         ? data.articles.filter(
-            (a) => activeAccountId === null || a.account_id === activeAccountId,
+            (a) =>
+              (activeAccountId === null || a.account_id === activeAccountId) &&
+              !a.is_archived,
           )
         : [],
     [data?.articles, activeAccountId],
@@ -1141,6 +1174,8 @@ export default function App() {
           groups={data.groups}
           feeds={data.feeds}
           onChange={patchSettings}
+          onApplyFilterRules={applyFilterRules}
+          onSwitchAccount={switchToAccount}
           onCreateGroup={async (name) => {
             await api.createGroup(name);
             await refresh();

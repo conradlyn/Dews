@@ -170,9 +170,27 @@ impl Article {
     }
 }
 
+/// A keyword rule applied to articles: `pattern` is a case-insensitive regular
+/// expression matched against title, snippet and body text; `action` is one of
+/// "hide", "read" or "star".
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FilterRule {
+    pub pattern: String,
+    #[serde(default = "default_filter_action")]
+    pub action: String,
+}
+
+fn default_filter_action() -> String {
+    "hide".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub dark_theme: bool,
+    /// Three-state appearance preference ("light" / "dark" / "system").
+    /// Empty keeps the legacy `dark_theme` boolean.
+    #[serde(default)]
+    pub theme_mode: String,
     pub font_size: i32,
     pub feed_font_family: String,
     pub feed_font_size: f64,
@@ -218,6 +236,9 @@ pub struct AppSettings {
     /// is room, "button" always starts as a floating button, "off" disables it.
     #[serde(default = "default_toc_mode")]
     pub toc_mode: String,
+    /// Keyword filter rules applied to incoming articles.
+    #[serde(default)]
+    pub filter_rules: Vec<FilterRule>,
 }
 
 fn default_reading_margin() -> i32 { 34 }
@@ -235,6 +256,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             dark_theme: false,
+            theme_mode: String::new(),
             font_size: 15,
             feed_font_family: "Microsoft YaHei".to_string(),
             feed_font_size: 13.0,
@@ -260,6 +282,7 @@ impl Default for AppSettings {
             reading_line_height: 1.85,
             reading_indent: 0,
             toc_mode: default_toc_mode(),
+            filter_rules: Vec::new(),
         }
     }
 }
@@ -357,5 +380,13 @@ mod tests {
         value.as_object_mut().unwrap().remove("toc_mode");
         let parsed: AppSettings = serde_json::from_value(value).unwrap();
         assert_eq!(parsed.toc_mode, "auto");
+    }
+
+    #[test]
+    fn settings_written_before_filter_rules_existed_still_load() {
+        let mut value = serde_json::to_value(AppSettings::default()).unwrap();
+        value.as_object_mut().unwrap().remove("filter_rules");
+        let parsed: AppSettings = serde_json::from_value(value).unwrap();
+        assert!(parsed.filter_rules.is_empty());
     }
 }

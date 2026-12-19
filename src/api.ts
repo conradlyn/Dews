@@ -15,6 +15,8 @@ import type {
 export const api = {
   bootstrap: () => invoke<AppData>("bootstrap"),
   saveSettings: (settings: AppSettings) => invoke<void>("save_settings", { settings }),
+  /** Re-evaluate keyword rules against existing articles; returns rows changed. */
+  applyFilterRules: () => invoke<number>("apply_filter_rules"),
   getFonts: () => invoke<string[]>("get_fonts"),
   isPortable: () => invoke<boolean>("is_portable"),
   isWindows: () => invoke<boolean>("is_windows"),
