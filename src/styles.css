@@ -1238,8 +1238,8 @@ body.splitter-idle .splitter { cursor: default !important; }
 }
 .modal.narrow { width: min(460px, 92vw); }
 /* Settings dialog: the frame (title bar, category rail, footer) is one
-   continuous frosted-glass surface; only the active category and the detail
-   pane stay solid with rounded corners. */
+   continuous frosted-glass surface; the active category and the detail pane
+   join into one solid rounded surface. */
 .modal.settings-modal {
   background: var(--settings-glass-bg);
   border-color: var(--glass-border);
@@ -1267,15 +1267,15 @@ body.splitter-idle .splitter { cursor: default !important; }
 
 .modal-body { padding: 16px 18px; overflow-y: auto; }
 /* Settings: the whole frame is frosted glass (see .modal.settings-modal), so
-   the title bar, category rail and footer share one surface. Only the active
-   category and the detail pane are solid, each with rounded corners. */
+   the title bar, category rail and footer share one surface. The active
+   category and the detail pane join seamlessly into one solid rounded block. */
 .settings-body {
   flex: 0 0 auto;
   display: flex;
   height: 560px;
   max-height: calc(86vh - 112px);
   padding: 10px;
-  gap: 8px;
+  gap: 0;
   overflow: hidden;
   background: transparent;
 }
@@ -1305,6 +1305,7 @@ body.splitter-idle .splitter { cursor: default !important; }
 }
 .settings-nav button.on {
   background: var(--settings-board-bg);
+  border-radius: 8px 0 0 8px;
   color: var(--fg);
   font-weight: 650;
 }
@@ -1316,7 +1317,7 @@ body.splitter-idle .splitter { cursor: default !important; }
   padding: 18px;
   overflow-y: auto;
   background: var(--settings-board-bg);
-  border-radius: 8px;
+  border-radius: 0 8px 8px 0;
 }
 .modal-foot {
   padding: 12px 18px;
