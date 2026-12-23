@@ -1224,6 +1224,9 @@ body.splitter-idle .splitter { cursor: default !important; }
   z-index: 20;
   animation: fade-in 0.16s ease-out;
 }
+/* Settings floats directly over the live main window: no dimming veil, so the
+   frosted glass samples the real UI behind it. Depth comes from edge shadow. */
+.modal-backdrop.settings-backdrop { background: transparent; }
 .modal {
   width: min(720px, 92vw);
   max-height: 86vh;
@@ -1245,6 +1248,17 @@ body.splitter-idle .splitter { cursor: default !important; }
   border-color: var(--glass-border);
   -webkit-backdrop-filter: blur(16px) saturate(160%);
   backdrop-filter: blur(16px) saturate(160%);
+  box-shadow:
+    0 2px 6px rgba(0, 0, 0, 0.14),
+    0 14px 32px rgba(0, 0, 0, 0.26),
+    0 30px 70px rgba(0, 0, 0, 0.32);
+}
+.app-shell.dark .modal.settings-modal {
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.08),
+    0 2px 8px rgba(0, 0, 0, 0.35),
+    0 16px 36px rgba(0, 0, 0, 0.55),
+    0 32px 76px rgba(0, 0, 0, 0.45);
 }
 .modal-head {
   padding: 14px 18px;
@@ -1285,7 +1299,11 @@ body.splitter-idle .splitter { cursor: default !important; }
   background: transparent;
   padding: 0;
   overflow-y: auto;
+  /* No scrollbar gutter: the active tab must reach the exact right edge of
+     the rail so it joins the detail pane with no gap. */
+  scrollbar-width: none;
 }
+.settings-nav::-webkit-scrollbar { width: 0; display: none; }
 .settings-nav button {
   display: block;
   width: 100%;
@@ -1304,11 +1322,44 @@ body.splitter-idle .splitter { cursor: default !important; }
   color: var(--fg);
 }
 .settings-nav button.on {
+  --inner-r: 10px;
+  position: relative;
   background: var(--settings-board-bg);
   border-radius: 8px 0 0 8px;
   color: var(--fg);
   font-weight: 650;
 }
+/* Inverted (concave) corners where the active category joins the detail pane:
+   a quarter-circle of the solid board colour fills the notch above/below the
+   tab, so the two panes flow into one continuous rounded surface. */
+.settings-nav button.on::before,
+.settings-nav button.on::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  width: var(--inner-r);
+  height: var(--inner-r);
+  pointer-events: none;
+}
+.settings-nav button.on::before {
+  top: calc(-1 * var(--inner-r));
+  background: radial-gradient(
+    circle at 0 0,
+    transparent var(--inner-r),
+    var(--settings-board-bg) var(--inner-r)
+  );
+}
+.settings-nav button.on::after {
+  bottom: calc(-1 * var(--inner-r));
+  background: radial-gradient(
+    circle at 0 100%,
+    transparent var(--inner-r),
+    var(--settings-board-bg) var(--inner-r)
+  );
+}
+/* Flush with the body's top/bottom edge: no concave corner on that side. */
+.settings-nav button.on:first-child::before,
+.settings-nav button.on:last-child::after { display: none; }
 .settings-nav button.on:hover { background: var(--settings-board-bg); }
 .settings-content {
   flex: 1;
@@ -1317,7 +1368,15 @@ body.splitter-idle .splitter { cursor: default !important; }
   padding: 18px;
   overflow-y: auto;
   background: var(--settings-board-bg);
-  border-radius: 0 8px 8px 0;
+  border-radius: 8px;
+}
+/* When the active tab is flush with the top or bottom, keep that corner of the
+   detail pane square so the two surfaces meet seamlessly. */
+.settings-body:has(.settings-nav button.on:first-child) .settings-content {
+  border-top-left-radius: 0;
+}
+.settings-body:has(.settings-nav button.on:last-child) .settings-content {
+  border-bottom-left-radius: 0;
 }
 .modal-foot {
   padding: 12px 18px;
