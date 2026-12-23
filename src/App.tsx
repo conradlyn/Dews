@@ -224,26 +224,41 @@ export default function App() {
   // unread counters and the list move while the remaining feeds are still
   // downloading, instead of jumping once at the very end.
   const applyFeedSync = useCallback((result: FeedSyncResult) => {
-    if (result.changed.length === 0 && result.removed.length === 0) return;
+    const title = result.title.trim();
+    if (result.changed.length === 0 && result.removed.length === 0 && !title) return;
     setData((prev) => {
       if (!prev) return prev;
-      const removed = new Set(result.removed);
-      const changedById = new Map(result.changed.map((a) => [a.id, a] as const));
-      const replaced = new Set<string>();
-      const articles = prev.articles
-        .filter((a) => !removed.has(a.id))
-        .map((a) => {
-          const next = changedById.get(a.id);
-          if (!next) return a;
-          replaced.add(a.id);
-          return next;
-        });
-      // Rows the library did not have yet are appended; the list re-sorts by
-      // published time downstream.
-      for (const article of result.changed) {
-        if (!replaced.has(article.id)) articles.push(article);
+      let next = prev;
+      if (result.changed.length > 0 || result.removed.length > 0) {
+        const removed = new Set(result.removed);
+        const changedById = new Map(result.changed.map((a) => [a.id, a] as const));
+        const replaced = new Set<string>();
+        const articles = prev.articles
+          .filter((a) => !removed.has(a.id))
+          .map((a) => {
+            const row = changedById.get(a.id);
+            if (!row) return a;
+            replaced.add(a.id);
+            return row;
+          });
+        // Rows the library did not have yet are appended; the list re-sorts by
+        // published time downstream.
+        for (const article of result.changed) {
+          if (!replaced.has(article.id)) articles.push(article);
+        }
+        next = { ...next, articles };
       }
-      return { ...prev, articles };
+      // A feed's own title can change upstream; sync reports it so the list
+      // and sidebar stay current without a full bootstrap reload.
+      if (title) {
+        const index = next.feeds.findIndex((f) => f.id === result.feed_id);
+        if (index >= 0 && next.feeds[index].title !== title) {
+          const feeds = next.feeds.slice();
+          feeds[index] = { ...feeds[index], title };
+          next = { ...next, feeds };
+        }
+      }
+      return next;
     });
   }, []);
 
@@ -880,7 +895,8 @@ export default function App() {
             () => worker(),
           ),
         );
-        await refresh();
+        // Every feed's outcome (new/changed/removed rows and any renamed feed)
+        // was already folded in by applyFeedSync, so no final full reload.
         setSyncState({
           stage: "done",
           plan,

@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { AppData, Article, Scope } from "../types";
 
@@ -43,6 +43,103 @@ function shortDate(seconds: number): string {
   return value;
 }
 
+// Presentation values that only change when the reader edits settings. Kept in
+// one memoized object so memoized rows do not re-render on every click.
+interface RowLook {
+  thumbPx: number;
+  showSnippet: boolean;
+  summaryLines: number;
+  titleFontFamily: string;
+  titleFontSize: number;
+  titleBold: boolean;
+  largeThumb: boolean;
+}
+
+interface RowProps {
+  article: Article;
+  selected: boolean;
+  index: number;
+  feedTitle: string;
+  thumbUrl: string | null;
+  showThumb: boolean;
+  look: RowLook;
+  onSelect: (id: string) => void;
+  onToggleStar: (article: Article) => void;
+  onThumbError: (id: string) => void;
+}
+
+// Selecting or marking an article read changes two rows at most; memo keeps
+// the other 150+ mounted rows from re-rendering their whole subtree.
+const ArticleRow = memo(function ArticleRow({
+  article,
+  selected,
+  index,
+  feedTitle,
+  thumbUrl,
+  showThumb,
+  look,
+  onSelect,
+  onToggleStar,
+  onThumbError,
+}: RowProps) {
+  // In large mode the image sits above the text instead of beside it.
+  const largeThumb = look.largeThumb && showThumb;
+  return (
+    <article
+      className={`article-row${article.is_read ? " read" : ""}${selected ? " selected" : ""}${largeThumb ? " thumb-large" : ""}`}
+      style={{ animationDelay: `${Math.min(index, 9) * 52}ms` }}
+      onClick={() => onSelect(article.id)}
+    >
+      {showThumb ? (
+        <img
+          className="thumb"
+          src={thumbUrl ?? ""}
+          alt=""
+          width={look.thumbPx}
+          height={look.thumbPx}
+          style={largeThumb ? undefined : { width: look.thumbPx, height: look.thumbPx }}
+          loading="lazy"
+          onError={() => onThumbError(article.id)}
+        />
+      ) : null}
+      <div className="body">
+        <div
+          className="title"
+          style={{
+            WebkitLineClamp: 2,
+            fontFamily: `"${look.titleFontFamily}", "Microsoft YaHei", sans-serif`,
+            fontSize: look.titleFontSize,
+            fontWeight: look.titleBold ? 800 : 400,
+          }}
+          title={article.title}
+        >
+          {article.title || "(无标题)"}
+        </div>
+        <div className="meta">
+          <span className="source">{feedTitle}</span>
+          <span>{shortDate(article.published)}</span>
+          {article.author && <span>{article.author}</span>}
+        </div>
+        {look.showSnippet && (
+          <div className="snippet" style={{ WebkitLineClamp: look.summaryLines }}>
+            {article.snippet || "（无摘要）"}
+          </div>
+        )}
+      </div>
+      <button
+        className={`star${article.is_starred ? " on" : ""}`}
+        title={article.is_starred ? "取消星标" : "加星标"}
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleStar(article);
+        }}
+      >
+        {article.is_starred ? "★" : "☆"}
+      </button>
+    </article>
+  );
+});
+
 function ArticleList({
   data,
   scope,
@@ -74,6 +171,31 @@ function ArticleList({
     [data.feeds],
   );
 
+  const look = useMemo<RowLook>(
+    () => ({
+      thumbPx,
+      showSnippet,
+      summaryLines: settings.summary_lines,
+      titleFontFamily: settings.article_title_font_family,
+      titleFontSize: settings.article_title_font_size,
+      titleBold: settings.article_title_bold,
+      largeThumb: settings.thumbnail_size >= 3,
+    }),
+    [
+      thumbPx,
+      showSnippet,
+      settings.summary_lines,
+      settings.article_title_font_family,
+      settings.article_title_font_size,
+      settings.article_title_bold,
+      settings.thumbnail_size,
+    ],
+  );
+
+  const onThumbError = useCallback((id: string) => {
+    setFailedThumbs((prev) => (prev.has(id) ? prev : new Set(prev).add(id)));
+  }, []);
+
   // Incrementally reveal rows as the user nears the bottom. Rendering all
   // 7000+ rows at once creates tens of thousands of DOM nodes and freezes the
   // WebView on launch; this keeps the initial mount bounded.
@@ -99,70 +221,22 @@ function ArticleList({
       <div className="scroll" ref={scrollRef} onScroll={onScroll}>
         {headerSlot}
         {visible.map((article, index) => {
-          const feed = feedById.get(article.feed_id);
           const thumbUrl = secureThumbUrl(article.thumbnail_url);
           const showThumb = thumbPx > 0 && !!thumbUrl && !failedThumbs.has(article.id);
-          // In large mode the image sits above the text instead of beside it.
-          const largeThumb = settings.thumbnail_size >= 3 && showThumb;
           return (
-            <article
+            <ArticleRow
               key={`${scopeKey}:${article.id}`}
-              className={`article-row${article.is_read ? " read" : ""}${selectedId === article.id ? " selected" : ""}${largeThumb ? " thumb-large" : ""}`}
-              style={{ animationDelay: `${Math.min(index, 9) * 52}ms` }}
-              onClick={() => onSelect(article.id)}
-            >
-              {showThumb ? (
-                <img
-                  className="thumb"
-                  src={thumbUrl ?? ""}
-                  alt=""
-                  width={thumbPx}
-                  height={thumbPx}
-                  style={largeThumb ? undefined : { width: thumbPx, height: thumbPx }}
-                  loading="lazy"
-                  onError={() =>
-                    setFailedThumbs((prev) => new Set(prev).add(article.id))
-                  }
-                />
-              ) : null}
-              <div className="body">
-                <div
-                  className="title"
-                  style={{
-                    WebkitLineClamp: 2,
-                    fontFamily: `"${settings.article_title_font_family}", "Microsoft YaHei", sans-serif`,
-                    fontSize: settings.article_title_font_size,
-                    fontWeight: settings.article_title_bold ? 800 : 400,
-                  }}
-                  title={article.title}
-                >
-                  {article.title || "(无标题)"}
-                </div>
-                <div className="meta">
-                  <span className="source">{feed?.title ?? ""}</span>
-                  <span>{shortDate(article.published)}</span>
-                  {article.author && <span>{article.author}</span>}
-                </div>
-                {showSnippet && (
-                  <div
-                    className="snippet"
-                    style={{ WebkitLineClamp: settings.summary_lines }}
-                  >
-                    {article.snippet || "（无摘要）"}
-                  </div>
-                )}
-              </div>
-              <button
-                className={`star${article.is_starred ? " on" : ""}`}
-                title={article.is_starred ? "取消星标" : "加星标"}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onToggleStar(article);
-                }}
-              >
-                {article.is_starred ? "★" : "☆"}
-              </button>
-            </article>
+              article={article}
+              selected={selectedId === article.id}
+              index={index}
+              feedTitle={feedById.get(article.feed_id)?.title ?? ""}
+              thumbUrl={thumbUrl}
+              showThumb={showThumb}
+              look={look}
+              onSelect={onSelect}
+              onToggleStar={onToggleStar}
+              onThumbError={onThumbError}
+            />
           );
         })}
         {limit < articles.length && (

@@ -1709,6 +1709,9 @@ async fn sync_feed_inner(state: &AppState, feed_id: &str) -> FeedSyncResult {
                             stored.website = parsed.site_url.clone();
                             stored.etag = etag;
                             stored.last_modified = last_modified;
+                            // Report the refreshed title so the UI can fold it
+                            // into its local feed list without a full reload.
+                            result.title = stored.title.clone();
                         }
                     }
                 }

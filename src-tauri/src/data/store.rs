@@ -2,22 +2,29 @@
 //! (Windows DPAPI / macOS Keychain).
 //!
 //! Article bodies can be huge (a few hundred MB after "获取全文"). They live
-//! in a sidecar `content.json` and are only rewritten when the body actually
-//! changes, so marking one article read or dragging a splitter no longer
-//! rewrites the whole library. Writes stay atomic (temp file + rename).
+//! in a sidecar `content.json`, and body changes are appended as one-line
+//! deltas to `content.log`; the whole sidecar is only rewritten when that log
+//! is folded back in. Marking one article read or syncing a feed therefore
+//! no longer rewrites the whole library. Full writes stay atomic (temp file +
+//! rename); log appends are replayed on load and a torn final line is skipped.
 
 use crate::data::model::{
-    Account, AccountKind, AppData, AppSettings, Feed, FeedGroup, PendingMark,
+    Account, AccountKind, AppData, AppSettings, Article, Feed, FeedGroup, PendingMark,
     PendingSubscription,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::hash::{Hash, Hasher};
-use std::io::{BufWriter, Write};
+use std::io::{BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+
+/// Above this size the append-only body log is folded back into content.json.
+/// Compaction rewrites the whole sidecar, so it should happen rarely (roughly
+/// once per thousand new articles) instead of once per synced feed.
+const CONTENT_LOG_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Metadata written to data.json. Deliberately omits article bodies.
 #[derive(Serialize)]
@@ -73,11 +80,28 @@ struct ContentFileRef<'a> {
     articles: HashMap<&'a str, ContentRef<'a>>,
 }
 
+/// One line of `content.log`: the latest bodies of a single article. Appended
+/// when a body is added, changed or cleared; replayed over `content.json` on
+/// load, so a sync only writes the new articles instead of the whole library.
+#[derive(Serialize, Deserialize)]
+struct ContentDelta {
+    id: String,
+    #[serde(default)]
+    summary_html: Option<String>,
+    #[serde(default)]
+    content_html: Option<String>,
+    #[serde(default)]
+    content_text: Option<String>,
+}
+
 pub struct JsonAppStore {
     pub path: PathBuf,
     content_path: PathBuf,
+    content_log_path: PathBuf,
     write_lock: Mutex<()>,
-    last_content_hash: Mutex<Option<u64>>,
+    /// Fingerprint of the bodies as last written to disk, keyed by article id.
+    /// Diffing against this map tells `save` exactly which bodies changed.
+    body_hashes: Mutex<HashMap<String, u64>>,
 }
 
 fn exe_dir() -> PathBuf {
@@ -191,15 +215,15 @@ impl JsonAppStore {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).ok();
         }
-        let content_path = path
-            .parent()
-            .unwrap_or(Path::new("."))
-            .join("content.json");
+        let content_dir = path.parent().unwrap_or(Path::new("."));
+        let content_path = content_dir.join("content.json");
+        let content_log_path = content_dir.join("content.log");
         Self {
             path,
             content_path,
+            content_log_path,
             write_lock: Mutex::new(()),
-            last_content_hash: Mutex::new(None),
+            body_hashes: Mutex::new(HashMap::new()),
         }
     }
 
@@ -233,46 +257,29 @@ impl JsonAppStore {
             }
         };
 
-        let legacy = !self.content_path.exists();
-        let content: ContentFile = if legacy {
-            // Older builds kept bodies inline in data.json. Move them to the
-            // sidecar once, then keep both structures in memory.
-            let mut articles = HashMap::new();
-            for article in &mut data.articles {
-                let summary = article.summary_html.clone();
-                let html = article.content_html.clone();
-                let text = article.content_text.clone();
-                if summary.is_some() || html.is_some() || text.is_some() {
-                    articles.insert(
-                        article.id.clone(),
-                        ArticleContent {
-                            summary_html: summary,
-                            content_html: html,
-                            content_text: text,
-                        },
-                    );
-                }
-            }
-            ContentFile { articles }
-        } else {
-            match fs::read_to_string(&self.content_path)
-                .ok()
-                .and_then(|s| serde_json::from_str::<ContentFile>(&s).ok())
-            {
+        // Older builds kept bodies inline in data.json. When neither sidecar
+        // file exists the inline bodies are already on `data`, so the only
+        // work left is the one-time migration save below.
+        let legacy = !self.content_path.exists() && !self.content_log_path.exists();
+        if !legacy {
+            let mut content = match read_content_base(&self.content_path) {
                 Some(c) => c,
                 None => {
                     eprintln!("正文数据读取失败，文章将只显示订阅摘要");
                     ContentFile::default()
                 }
+            };
+            self.replay_content_log(&mut content);
+            // Move each body out of the map instead of cloning it: with a
+            // multi-hundred-MB sidecar this halves the peak memory during load.
+            for article in &mut data.articles {
+                if let Some(body) = content.articles.remove(&article.id) {
+                    article.summary_html = body.summary_html;
+                    article.content_html = body.content_html;
+                    article.content_text = body.content_text;
+                }
             }
-        };
-
-        for article in &mut data.articles {
-            if let Some(body) = content.articles.get(&article.id) {
-                article.summary_html = body.summary_html.clone();
-                article.content_html = body.content_html.clone();
-                article.content_text = body.content_text.clone();
-            }
+            drop(content);
         }
         if legacy {
             // One-time migration; subsequent saves touch only changed bodies.
@@ -281,37 +288,109 @@ impl JsonAppStore {
         if data.accounts.is_empty() {
             data.accounts.push(local_account());
         }
-        // Seed the hash from what we just loaded. Without this, the first save
-        // (e.g. a settings change on launch) sees last=None and needlessly
-        // rewrites the entire multi-hundred-MB content sidecar.
-        if !legacy {
-            if let Ok(mut last) = self.last_content_hash.lock() {
-                *last = Some(content_hash(&data));
-            }
-        }
+        // Seed the fingerprints from what was just loaded. Without this the
+        // first save (e.g. a settings change on launch) would see every body
+        // as new and rewrite the whole sidecar.
+        self.seed_body_hashes(&data);
         data
     }
 
-    /// Save metadata every time. Article bodies are written only when their
-    /// fingerprint changes, which keeps click/sync saves small and fast.
+    fn seed_body_hashes(&self, data: &AppData) {
+        let Ok(mut hashes) = self.body_hashes.lock() else {
+            return;
+        };
+        hashes.clear();
+        hashes.reserve(data.articles.len());
+        for article in &data.articles {
+            hashes.insert(article.id.clone(), body_fingerprint(article));
+        }
+    }
+
+    /// Save metadata every time. Article bodies are appended to a small log
+    /// when they change; the whole `content.json` is rewritten only on the
+    /// first write and when that log is folded back in (compaction).
     pub fn save(&self, data: &AppData) -> Result<(), String> {
         let _guard = self.write_lock.lock().map_err(|e| e.to_string())?;
-        let hash = content_hash(data);
-        let need_content = {
-            let last = self.last_content_hash.lock().map_err(|e| e.to_string())?;
-            *last != Some(hash) || !self.content_path.exists()
+        let changed = {
+            let mut hashes = self.body_hashes.lock().map_err(|e| e.to_string())?;
+            let mut changed = Vec::new();
+            let mut seen = HashSet::with_capacity(data.articles.len());
+            for article in &data.articles {
+                seen.insert(article.id.as_str());
+                let fingerprint = body_fingerprint(article);
+                if hashes.get(&article.id).copied() != Some(fingerprint) {
+                    changed.push(article);
+                    hashes.insert(article.id.clone(), fingerprint);
+                }
+            }
+            // Forget articles that are gone so a reused id is written afresh.
+            hashes.retain(|id, _| seen.contains(id.as_str()));
+            changed
         };
-        // Bodies first: if the process dies after this, the previous data.json
-        // still has its inline copy (legacy) or the content file is complete.
-        if need_content {
+        let has_base = self.content_path.exists();
+        // Bodies first: if the process dies mid-save, the previous data.json
+        // still has its inline copy (legacy) or the sidecar is complete.
+        if !has_base {
             self.write_content(data)?;
+            let _ = fs::remove_file(&self.content_log_path);
+        } else if !changed.is_empty() {
+            self.append_content_deltas(&changed)?;
+            let log_size = fs::metadata(&self.content_log_path)
+                .map(|m| m.len())
+                .unwrap_or(0);
+            if log_size > CONTENT_LOG_MAX_BYTES {
+                self.write_content(data)?;
+                let _ = fs::remove_file(&self.content_log_path);
+            }
         }
         self.write_meta(data)?;
-        if need_content {
-            let mut last = self.last_content_hash.lock().map_err(|e| e.to_string())?;
-            *last = Some(hash);
-        }
         Ok(())
+    }
+
+    fn append_content_deltas(&self, articles: &[&Article]) -> Result<(), String> {
+        let mut buf = String::new();
+        for article in articles {
+            let delta = ContentDelta {
+                id: article.id.clone(),
+                summary_html: article.summary_html.clone(),
+                content_html: article.content_html.clone(),
+                content_text: article.content_text.clone(),
+            };
+            let line = serde_json::to_string(&delta).map_err(|e| e.to_string())?;
+            buf.push_str(&line);
+            buf.push('\n');
+        }
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.content_log_path)
+            .map_err(|e| e.to_string())?;
+        let mut writer = BufWriter::new(file);
+        writer.write_all(buf.as_bytes()).map_err(|e| e.to_string())?;
+        writer.flush().map_err(|e| e.to_string())
+    }
+
+    /// Apply appended deltas on top of the base file. A torn final line from
+    /// a crash mid-append fails to parse and is skipped; earlier lines stay.
+    fn replay_content_log(&self, content: &mut ContentFile) {
+        let Ok(text) = fs::read_to_string(&self.content_log_path) else {
+            return;
+        };
+        for line in text.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            if let Ok(delta) = serde_json::from_str::<ContentDelta>(line) {
+                content.articles.insert(
+                    delta.id,
+                    ArticleContent {
+                        summary_html: delta.summary_html,
+                        content_html: delta.content_html,
+                        content_text: delta.content_text,
+                    },
+                );
+            }
+        }
     }
 
     fn write_meta(&self, data: &AppData) -> Result<(), String> {
@@ -366,29 +445,37 @@ impl JsonAppStore {
     }
 }
 
-/// Cheap fingerprint: content length plus the first/last 64 bytes catches
-/// replaced or extended bodies without hashing hundreds of MB on every save.
-fn content_hash(data: &AppData) -> u64 {
+/// Cheap per-article fingerprint: presence, length and first/last 64 bytes of
+/// each body. Lets `save` spot the handful of articles whose bodies changed
+/// without hashing hundreds of MB on every save.
+fn body_fingerprint(article: &Article) -> u64 {
     let mut hasher = DefaultHasher::new();
-    let mut with_body = 0usize;
-    for article in &data.articles {
-        for body in [
-            &article.summary_html,
-            &article.content_html,
-            &article.content_text,
-        ] {
-            let Some(s) = body else { continue };
-            with_body += 1;
-            article.id.hash(&mut hasher);
-            s.len().hash(&mut hasher);
-            let head = &s.as_bytes()[..s.len().min(64)];
-            let tail = &s.as_bytes()[s.len().saturating_sub(64)..];
-            head.hash(&mut hasher);
-            tail.hash(&mut hasher);
+    for body in [
+        &article.summary_html,
+        &article.content_html,
+        &article.content_text,
+    ] {
+        match body {
+            Some(s) => {
+                1u8.hash(&mut hasher);
+                s.len().hash(&mut hasher);
+                let bytes = s.as_bytes();
+                let head = &bytes[..bytes.len().min(64)];
+                let tail = &bytes[bytes.len().saturating_sub(64)..];
+                head.hash(&mut hasher);
+                tail.hash(&mut hasher);
+            }
+            None => 0u8.hash(&mut hasher),
         }
     }
-    with_body.hash(&mut hasher);
     hasher.finish()
+}
+
+/// Stream the base sidecar from disk instead of reading a ~100 MB string into
+/// memory first; parsing directly from a buffered file keeps the peak lower.
+fn read_content_base(path: &Path) -> Option<ContentFile> {
+    let file = File::open(path).ok()?;
+    serde_json::from_reader(BufReader::new(file)).ok()
 }
 
 fn atomic_write<F>(path: &Path, write: F) -> Result<(), String>
@@ -782,9 +869,13 @@ mod tests {
         store.save(&data).unwrap();
 
         let meta = fs::read_to_string(&path).unwrap();
-        let bodies = fs::read_to_string(store.content_path.as_path()).unwrap();
+        let base = fs::read_to_string(store.content_path.as_path()).unwrap_or_default();
+        let log = fs::read_to_string(store.content_log_path.as_path()).unwrap_or_default();
         assert!(!meta.contains("正文内容"), "data.json must not hold bodies");
-        assert!(bodies.contains("正文内容"));
+        assert!(
+            base.contains("正文内容") || log.contains("正文内容"),
+            "bodies must live in the content sidecar, not in data.json"
+        );
 
         let reloaded = JsonAppStore::new(Some(path.clone())).load();
         assert_eq!(reloaded.articles.len(), 1);
@@ -792,6 +883,106 @@ mod tests {
             reloaded.articles[0].content_html,
             data.articles[0].content_html
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn body_article(id: &str, html: &str) -> Article {
+        let mut article = Article::default();
+        article.id = id.to_string();
+        article.title = id.to_string();
+        article.content_html = Some(html.to_string());
+        article.content_text = Some(html.to_string());
+        article
+    }
+
+    #[test]
+    fn body_changes_are_appended_as_deltas_and_replayed_on_load() {
+        let dir = std::env::temp_dir().join(format!("ry_store_delta_{}", std::process::id()));
+        let path = dir.join("data.json");
+        let _ = fs::remove_dir_all(&dir);
+        let store = JsonAppStore::new(Some(path.clone()));
+        let mut data = store.load();
+        data.articles.push(body_article("a1", "<p>第一版</p>"));
+        store.save(&data).unwrap();
+        let base_before = fs::read_to_string(store.content_path.as_path()).unwrap();
+
+        data.articles[0].content_html = Some("<p>第二版</p>".to_string());
+        data.articles.push(body_article("a2", "<p>新文章</p>"));
+        store.save(&data).unwrap();
+
+        // The big base file is untouched; only the small delta log grew.
+        let base_after = fs::read_to_string(store.content_path.as_path()).unwrap();
+        assert_eq!(base_before, base_after);
+        let log = fs::read_to_string(store.content_log_path.as_path()).unwrap();
+        assert!(log.contains("第二版") && log.contains("新文章"));
+
+        let reloaded = JsonAppStore::new(Some(path.clone())).load();
+        let by_id: HashMap<_, _> = reloaded
+            .articles
+            .iter()
+            .map(|a| (a.id.as_str(), a.content_html.as_deref()))
+            .collect();
+        assert_eq!(by_id.get("a1"), Some(&Some("<p>第二版</p>")));
+        assert_eq!(by_id.get("a2"), Some(&Some("<p>新文章</p>")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cleared_body_stays_cleared_and_torn_log_line_is_ignored() {
+        let dir = std::env::temp_dir().join(format!("ry_store_clear_{}", std::process::id()));
+        let path = dir.join("data.json");
+        let _ = fs::remove_dir_all(&dir);
+        let store = JsonAppStore::new(Some(path.clone()));
+        let mut data = store.load();
+        data.articles.push(body_article("a1", "<p>正文</p>"));
+        store.save(&data).unwrap();
+
+        data.articles[0].content_html = None;
+        data.articles[0].content_text = None;
+        store.save(&data).unwrap();
+        // Simulate a crash halfway through the next append.
+        {
+            use std::io::Write as _;
+            let mut f = fs::OpenOptions::new()
+                .append(true)
+                .open(&store.content_log_path)
+                .unwrap();
+            f.write_all("{\"id\":\"a2\",\"content_html\":\"<p>半截".as_bytes()).unwrap();
+        }
+
+        let reloaded = JsonAppStore::new(Some(path.clone())).load();
+        assert_eq!(reloaded.articles[0].content_html, None);
+        assert_eq!(reloaded.articles[0].content_text, None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn large_log_is_compacted_into_base_file() {
+        let dir = std::env::temp_dir().join(format!("ry_store_compact_{}", std::process::id()));
+        let path = dir.join("data.json");
+        let _ = fs::remove_dir_all(&dir);
+        let store = JsonAppStore::new(Some(path.clone()));
+        let mut data = store.load();
+        let chunk = "x".repeat(600 * 1024);
+        let count = (CONTENT_LOG_MAX_BYTES / (600 * 1024)) as usize + 2;
+        for i in 0..count {
+            data.articles.push(body_article(&format!("a{i}"), &chunk));
+            store.save(&data).unwrap();
+        }
+        // Compaction ran at least once, so the log holds only the tail written
+        // after the last fold instead of the whole 16 MB+ of appended bodies.
+        let log_size = fs::metadata(&store.content_log_path)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        assert!(
+            log_size < CONTENT_LOG_MAX_BYTES,
+            "log must be folded into content.json once it grows past the limit"
+        );
+        let base = fs::read_to_string(store.content_path.as_path()).unwrap();
+        assert!(base.contains(chunk.as_str()));
+        let reloaded = JsonAppStore::new(Some(path.clone())).load();
+        assert_eq!(reloaded.articles.len(), count);
+        assert_eq!(reloaded.articles[count - 1].content_html.as_deref(), Some(chunk.as_str()));
         let _ = fs::remove_dir_all(&dir);
     }
 }
