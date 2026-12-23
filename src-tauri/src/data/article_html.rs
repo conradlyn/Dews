@@ -72,8 +72,148 @@ pub fn clean(html: Option<&str>) -> String {
     s.trim().to_string()
 }
 
-pub fn sanitize_font_family(family: Option<&str>) -> String {
-    let family = match family {
+/// Width of one leading whitespace character in Chinese-character (em) units.
+/// Regular ASCII spaces are collapsed by the browser and ignored.
+fn indent_width(c: char) -> f32 {
+    match c {
+        '\u{3000}' => 1.0, // ideographic space (　)
+        '\u{2003}' => 1.0, // em space (&emsp;)
+        '\u{205f}' => 1.0, // medium mathematical space
+        '\u{2002}' => 0.5, // en space (&ensp;)
+        '\u{2007}' => 0.5, // figure space
+        '\u{00a0}' => 0.5, // no-break space (&nbsp;)
+        '\u{2008}' => 0.25, // punctuation space
+        '\u{2009}' => 0.25, // thin space (&thinsp;)
+        '\u{200a}' => 0.125, // hair space
+        '\t' => 1.0,
+        _ => 0.0,
+    }
+}
+
+/// Decode a leading HTML entity so `&nbsp;`, `&emsp;`, `&#12288;` etc. are
+/// measured like their literal characters.
+fn leading_entity(s: &str) -> Option<(char, usize)> {
+    let rest = s.strip_prefix('&')?;
+    let semi = rest.find(';')?;
+    if semi == 0 || semi > 10 {
+        return None;
+    }
+    let name = &rest[..semi];
+    let ch = match name.to_ascii_lowercase().as_str() {
+        "nbsp" => '\u{00a0}',
+        "emsp" => '\u{2003}',
+        "ensp" => '\u{2002}',
+        "thinsp" => '\u{2009}',
+        "numsp" => '\u{2007}',
+        "puncsp" => '\u{2008}',
+        "hairsp" => '\u{200a}',
+        "mediumsp" => '\u{205f}',
+        "ideographicspace" => '\u{3000}',
+        _ => {
+            let code = if let Some(hex) = name.strip_prefix("#x").or_else(|| name.strip_prefix("#X")) {
+                u32::from_str_radix(hex, 16).ok()?
+            } else if let Some(dec) = name.strip_prefix('#') {
+                dec.parse::<u32>().ok()?
+            } else {
+                return None;
+            };
+            char::from_u32(code)?
+        }
+    };
+    Some((ch, 1 + semi + 1))
+}
+
+/// Measure the whitespace that opens the first text run of a paragraph, in
+/// Chinese-character units. Inline tags and comments are skipped; ASCII
+/// whitespace collapses in HTML so it does not count.
+fn leading_indent_em(inner: &str) -> f32 {
+    let mut rest = inner;
+    let mut width = 0.0f32;
+    loop {
+        if rest.is_empty() {
+            return width;
+        }
+        if rest.starts_with("<!--") {
+            match rest.find("-->") {
+                Some(i) => {
+                    rest = &rest[i + 3..];
+                    continue;
+                }
+                None => return width,
+            }
+        }
+        if rest.starts_with('<') {
+            match rest.find('>') {
+                Some(i) => {
+                    rest = &rest[i + 1..];
+                    continue;
+                }
+                None => return width,
+            }
+        }
+        let (ch, consumed) = if rest.starts_with('&') {
+            match leading_entity(rest) {
+                Some((c, n)) => (c, n),
+                None => ('&', 1),
+            }
+        } else {
+            let c = rest.chars().next().unwrap_or('\0');
+            (c, c.len_utf8())
+        };
+        rest = &rest[consumed..];
+        if matches!(ch, ' ' | '\n' | '\r' | '\u{000c}') {
+            continue;
+        }
+        let w = indent_width(ch);
+        if w == 0.0 {
+            return width;
+        }
+        width += w;
+        if width >= 1.0 {
+            return width;
+        }
+    }
+}
+
+fn paragraph_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?is)<p\b[^>]*>.*?</p>").unwrap())
+}
+
+/// Feeds such as Caixin already indent their paragraphs (typically two
+/// full-width spaces or `&emsp;`/`&nbsp;` runs). Tag those paragraphs so the
+/// injected CSS drops the reader's first-line indent for them only; plain
+/// paragraphs keep the configured indent.
+fn mark_native_indent_paragraphs(html: &str) -> String {
+    paragraph_re()
+        .replace_all(html, |caps: &regex::Captures| {
+            let whole = caps.get(0).unwrap().as_str();
+            let Some(open_end) = whole.find('>') else {
+                return whole.to_string();
+            };
+            let open = &whole[..=open_end];
+            if open.contains("data-dews-indent") {
+                return whole.to_string();
+            }
+            // The regex guarantees a four-byte `</p>` (any case) at the end.
+            if whole.len() < open_end + 5 {
+                return whole.to_string();
+            }
+            let inner = &whole[open_end + 1..whole.len() - 4];
+            if leading_indent_em(inner) >= 1.0 {
+                format!(
+                    "{} data-dews-indent=\"native\">{}",
+                    &open[..open.len() - 1],
+                    &whole[open_end + 1..]
+                )
+            } else {
+                whole.to_string()
+            }
+        })
+        .into_owned()
+}
+
+pub fn sanitize_font_family(family: Option<&str>) -> String {    let family = match family {
         Some(f) if !f.trim().is_empty() => f,
         _ => return "Microsoft YaHei".to_string(),
     };
@@ -515,6 +655,9 @@ pub fn render(html: Option<&str>, base_url: Option<&str>, dark: bool, font_size:
         .replace_all(&body, "<a target=\"_blank\" rel=\"noopener noreferrer\" ")
         .to_string();
     body = normalize_image_urls(&body);
+    if style.indent_chars.clamp(0, 8) > 0 {
+        body = mark_native_indent_paragraphs(&body);
+    }
 
     let base_tag = match base_url {
         Some(b) if !b.trim().is_empty() => format!("<base href=\"{}\">", html_encode(b)),
@@ -610,6 +753,8 @@ h3 {{ font-size: 1.28em; }}
 h4 {{ font-size: 1.12em; }}
 h5, h6 {{ font-size: 1em; }}
 p {{ margin: 0 0 1.15em; text-indent: var(--indent); }}
+/* Paragraphs whose text already starts with an indent keep their own. */
+p[data-dews-indent] {{ text-indent: 0; }}
 a {{ color: var(--link); text-decoration: none; border-bottom: 1px solid var(--border); }}
 a:hover {{ border-bottom-color: var(--link); }}
 /* Centered, and inset ~2 Chinese characters on each side so images stay
@@ -741,6 +886,55 @@ mod tests {
         assert!(out.contains("--indent: 2em;"));
         assert!(out.contains("max-width: calc(100% - 4em)"));
         assert!(out.contains("margin: 1.4em auto"));
+        assert!(out.contains("p[data-dews-indent] { text-indent: 0; }"));
+    }
+
+    #[test]
+    fn paragraphs_with_native_indent_are_not_indented_again() {
+        let html = r#"
+<p>　　【财新网】正文第一段。</p>
+<p>普通段落没有缩进。</p>
+<p>&emsp;&emsp;实体空格缩进</p>
+<p>&nbsp;&nbsp;两个不换行空格</p>
+<p><span>　　</span>嵌套标签里的缩进</p>
+<p> &#12288;&#12288;数字实体缩进</p>
+<p>&nbsp;单个半角空格不算缩进</p>
+<p> 普通空格由 HTML 折叠</p>
+<p><img src="pic.jpg"></p>
+"#;
+        let out = render(
+            Some(html),
+            None,
+            false,
+            16,
+            None,
+            ReadingStyle { margin_px: 34, line_height: 1.85, indent_chars: 2, toc: TocMode::Off },
+        );
+        assert!(out.contains("<p data-dews-indent=\"native\">　　【财新网】正文第一段。</p>"));
+        assert!(out.contains("<p data-dews-indent=\"native\">&emsp;&emsp;实体空格缩进</p>"));
+        assert!(out.contains("<p data-dews-indent=\"native\">&nbsp;&nbsp;两个不换行空格</p>"));
+        assert!(out.contains("<p data-dews-indent=\"native\"><span>　　</span>嵌套标签里的缩进</p>"));
+        assert!(out.contains("<p data-dews-indent=\"native\"> &#12288;&#12288;数字实体缩进</p>"));
+        // Plain paragraphs and a single half-width space keep the setting.
+        assert!(out.contains("<p>普通段落没有缩进。</p>"));
+        assert!(out.contains("<p>&nbsp;单个半角空格不算缩进</p>"));
+        assert!(out.contains("<p> 普通空格由 HTML 折叠</p>"));
+        assert_eq!(out.matches("data-dews-indent=\"native\"").count(), 5);
+    }
+
+    #[test]
+    fn native_indent_detection_is_off_when_setting_is_zero() {
+        let html = "<p>　　【财新网】正文第一段。</p>";
+        let out = render(
+            Some(html),
+            None,
+            false,
+            16,
+            None,
+            ReadingStyle { margin_px: 34, line_height: 1.85, indent_chars: 0, toc: TocMode::Off },
+        );
+        assert!(out.contains("<p>　　【财新网】正文第一段。</p>"));
+        assert!(!out.contains("data-dews-indent=\"native\""));
     }
 
     #[test]
