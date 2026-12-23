@@ -84,6 +84,18 @@ const ArticleRow = memo(function ArticleRow({
 }: RowProps) {
   // In large mode the image sits above the text instead of beside it.
   const largeThumb = look.largeThumb && showThumb;
+  const starButton = (
+    <button
+      className={`star${article.is_starred ? " on" : ""}`}
+      title={article.is_starred ? "取消星标" : "加星标"}
+      onClick={(e) => {
+        e.stopPropagation();
+        onToggleStar(article);
+      }}
+    >
+      {article.is_starred ? "★" : "☆"}
+    </button>
+  );
   return (
     <article
       className={`article-row${article.is_read ? " read" : ""}${selected ? " selected" : ""}${largeThumb ? " thumb-large" : ""}`}
@@ -119,6 +131,9 @@ const ArticleRow = memo(function ArticleRow({
           <span className="source">{feedTitle}</span>
           <span>{shortDate(article.published)}</span>
           {article.author && <span>{article.author}</span>}
+          {/* With a full-width image above, the star rides on the meta line
+              (far right) instead of occupying a row below the snippet. */}
+          {largeThumb && starButton}
         </div>
         {look.showSnippet && (
           <div className="snippet" style={{ WebkitLineClamp: look.summaryLines }}>
@@ -126,16 +141,7 @@ const ArticleRow = memo(function ArticleRow({
           </div>
         )}
       </div>
-      <button
-        className={`star${article.is_starred ? " on" : ""}`}
-        title={article.is_starred ? "取消星标" : "加星标"}
-        onClick={(e) => {
-          e.stopPropagation();
-          onToggleStar(article);
-        }}
-      >
-        {article.is_starred ? "★" : "☆"}
-      </button>
+      {!largeThumb && starButton}
     </article>
   );
 });

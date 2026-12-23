@@ -1086,7 +1086,9 @@ body.splitter-idle .splitter { cursor: default !important; }
 .article-row .star:not(:disabled):hover { color: var(--fg); background: transparent; }
 .article-row .star.on { color: #e3a008; }
 
-/* Large thumbnail: image spans the row, title/meta/snippet sit below it. */
+/* Large thumbnail: image spans the row, title/meta/snippet sit below it.
+   The star rides on the meta line at the far right so it does not take a
+   row of its own under the snippet; its right edge lines up with the text. */
 .article-row.thumb-large {
   flex-wrap: wrap;
   flex-direction: column;
@@ -1100,7 +1102,12 @@ body.splitter-idle .splitter { cursor: default !important; }
   max-height: 190px;
 }
 .article-row.thumb-large .body { flex: 1 1 100%; }
-.article-row.thumb-large .star { align-self: flex-end; }
+.article-row.thumb-large .meta { align-items: center; }
+.article-row.thumb-large .meta .star {
+  flex: 0 0 auto;
+  align-self: center;
+  margin-left: auto;
+}
 
 /* ---------- reading pane ---------- */
 
