@@ -16,6 +16,9 @@ use tauri::{AppHandle, Manager, RunEvent, Runtime, WindowEvent};
 /// Event emitted when the tray asks the UI to open the settings dialog.
 pub const OPEN_SETTINGS_EVENT: &str = "dews://open-settings";
 
+/// Event emitted when the tray asks the UI to sync in the background.
+pub const SYNC_EVENT: &str = "dews://sync";
+
 /// Set once an explicit quit was requested.
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
@@ -210,12 +213,13 @@ pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "显示窗口", true, None::<&str>)?;
     let minimize = MenuItem::with_id(app, "minimize", "最小化到托盘", true, None::<&str>)?;
     let maximize = MenuItem::with_id(app, "maximize", "最大化 / 还原", true, None::<&str>)?;
+    let sync = MenuItem::with_id(app, "sync", "同步", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "设置…", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
-        &[&show, &minimize, &maximize, &settings, &separator, &quit],
+        &[&show, &minimize, &maximize, &sync, &settings, &separator, &quit],
     )?;
 
     let mut builder = TrayIconBuilder::with_id("main")
@@ -235,6 +239,12 @@ pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
                     } else {
                         window.maximize()
                     };
+                }
+            }
+            "sync" => {
+                // Sync stays in the background: do not show or focus the window.
+                if let Err(e) = app.emit(SYNC_EVENT, ()) {
+                    eprintln!("通知界面同步失败：{e}");
                 }
             }
             "settings" => {

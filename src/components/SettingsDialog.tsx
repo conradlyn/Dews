@@ -467,7 +467,7 @@ export default function SettingsDialog({
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
-      <div className="modal" onMouseDown={(e) => e.stopPropagation()}>
+      <div className="modal settings-modal" onMouseDown={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <span>设置</span>
           <button className="modal-close" onClick={onClose} title="关闭" aria-label="关闭设置">×</button>

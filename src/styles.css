@@ -40,6 +40,7 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; }
   --article-snippet-strong: #3b434c;
   --settings-nav-bg: #f2f3f5;
   --settings-nav-hover: #e9ebee;
+  --settings-glass-bg: rgba(242, 243, 245, 0.62);
   --settings-board-bg: #ffffff;
   /* Universal solid-grey button palette (no alpha). */
   --btn-bg: #f1f2f4;
@@ -94,6 +95,7 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; }
   --article-snippet-strong: #c2ccd6;
   --settings-nav-bg: #171c22;
   --settings-nav-hover: #242b34;
+  --settings-glass-bg: rgba(23, 28, 34, 0.62);
   --settings-board-bg: #15191f;
   --btn-bg: #262d36;
   --btn-bg-hover: #343d48;
@@ -1235,6 +1237,15 @@ body.splitter-idle .splitter { cursor: default !important; }
   animation: modal-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 .modal.narrow { width: min(460px, 92vw); }
+/* Settings dialog: the frame (title bar, category rail, footer) is one
+   continuous frosted-glass surface; only the active category and the detail
+   pane stay solid with rounded corners. */
+.modal.settings-modal {
+  background: var(--settings-glass-bg);
+  border-color: var(--glass-border);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  backdrop-filter: blur(16px) saturate(160%);
+}
 .modal-head {
   padding: 14px 18px;
   font-weight: 650;
@@ -1255,22 +1266,23 @@ body.splitter-idle .splitter { cursor: default !important; }
 .modal-close:hover { color: var(--fg); background: transparent; }
 
 .modal-body { padding: 16px 18px; overflow-y: auto; }
-/* Settings: flat category tabs on the left, board-style detail pane on the
-   right. The active tab shares the detail pane colour so both read as one
-   continuous surface. */
+/* Settings: the whole frame is frosted glass (see .modal.settings-modal), so
+   the title bar, category rail and footer share one surface. Only the active
+   category and the detail pane are solid, each with rounded corners. */
 .settings-body {
   flex: 0 0 auto;
   display: flex;
   height: 560px;
   max-height: calc(86vh - 112px);
-  padding: 0;
+  padding: 10px;
+  gap: 8px;
   overflow: hidden;
-  background: var(--settings-nav-bg);
+  background: transparent;
 }
 .settings-nav {
   flex: 0 0 150px;
   height: 100%;
-  background: var(--settings-nav-bg);
+  background: transparent;
   padding: 0;
   overflow-y: auto;
 }
@@ -1281,17 +1293,18 @@ body.splitter-idle .splitter { cursor: default !important; }
   padding: 12px 14px;
   margin: 0;
   border: 0;
-  border-right: 1px solid var(--border-soft);
-  border-radius: 0;
-  background: var(--settings-nav-bg);
+  border-radius: 8px;
+  background: transparent;
   color: var(--muted);
   font-size: 12.5px;
   cursor: pointer;
 }
-.settings-nav button:hover { background: var(--settings-nav-hover); color: var(--fg); }
+.settings-nav button:hover {
+  background: color-mix(in srgb, var(--settings-nav-hover) 65%, transparent);
+  color: var(--fg);
+}
 .settings-nav button.on {
   background: var(--settings-board-bg);
-  border-right-color: var(--settings-board-bg);
   color: var(--fg);
   font-weight: 650;
 }
@@ -1303,6 +1316,7 @@ body.splitter-idle .splitter { cursor: default !important; }
   padding: 18px;
   overflow-y: auto;
   background: var(--settings-board-bg);
+  border-radius: 8px;
 }
 .modal-foot {
   padding: 12px 18px;

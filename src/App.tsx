@@ -35,6 +35,8 @@ const SYNC_CONCURRENCY = 6;
 
 /// Emitted by the Windows tray menu ("设置…").
 const OPEN_SETTINGS_EVENT = "dews://open-settings";
+/// Emitted by the Windows tray menu ("同步") for a background sync.
+const SYNC_EVENT = "dews://sync";
 
 type SyncStage = "subscriptions" | "articles" | "done";
 interface SyncState {
@@ -910,6 +912,24 @@ export default function App() {
     },
     [notify, refresh, applyFeedSync, activeAccountId, raiseAlert],
   );
+
+  // Windows tray "同步" asks the UI to sync without showing the window.
+  useEffect(() => {
+    let dispose: (() => void) | null = null;
+    let cancelled = false;
+    void listen(SYNC_EVENT, () => void runSync(false))
+      .then((unlisten) => {
+        if (cancelled) unlisten();
+        else dispose = unlisten;
+      })
+      .catch(() => {
+        /* running outside the Tauri shell */
+      });
+    return () => {
+      cancelled = true;
+      dispose?.();
+    };
+  }, [runSync]);
 
   useEffect(() => {
     const minutes = data?.settings.sync_interval_minutes ?? 0;
