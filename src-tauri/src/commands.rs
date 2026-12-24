@@ -3309,7 +3309,8 @@ mod tests {
                 }
                 let request = String::from_utf8_lossy(&buf[..n]).to_string();
                 let first = request.lines().next().unwrap_or("");
-                let path = first.split_whitespace().nth(1).unwrap_or("");
+                let target = first.split_whitespace().nth(1).unwrap_or("");
+                let path = target.split('?').next().unwrap_or(target);
                 let body = request
                     .split_once("\r\n\r\n")
                     .map(|(_, b)| b.to_string())

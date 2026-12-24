@@ -661,7 +661,7 @@ button:hover:not(:disabled) svg { color: var(--icon-hover); }
 }
 
 /* Both ends taper in from the outermost edges of the workspace: fully
-   transparent at the very top and bottom, reaching solid colour 90px in from
+   transparent at the very top and bottom, reaching solid colour 180px in from
    each edge. Shared by Windows (overlay bar) and macOS (native bar) so the
    hairline looks identical on both. A gradient keeps ::after's oversized hit
    area intact, unlike masking the element. */
@@ -673,8 +673,8 @@ button:hover:not(:disabled) svg { color: var(--icon-hover); }
   background: linear-gradient(
     to bottom,
     transparent 0,
-    var(--splitter-color) 90px,
-    var(--splitter-color) calc(100% - 90px),
+    var(--splitter-color) 180px,
+    var(--splitter-color) calc(100% - 180px),
     transparent 100%
   );
   /* Same level as the overlay title bar and the modal backdrop. DOM order

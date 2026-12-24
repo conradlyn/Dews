@@ -677,7 +677,10 @@ fn img_src_attr(tag: &str) -> String {
 
 struct GalleryTile {
     img: String,
-    caption: String,
+    /// Text that introduces the image (rendered above it).
+    above: String,
+    /// Text that explains the image (rendered below it).
+    below: String,
 }
 
 fn join_caption(a: &str, b: &str) -> String {
@@ -686,6 +689,10 @@ fn join_caption(a: &str, b: &str) -> String {
     if a.is_empty() { b.to_string() }
     else if b.is_empty() { a.to_string() }
     else { format!("{a}\n{b}") }
+}
+
+fn non_empty_lines(text: &str) -> Vec<&str> {
+    text.lines().map(str::trim).filter(|l| !l.is_empty()).collect()
 }
 
 /// Numbered headings like `【1】…` / `[2]…` / `3. …` that introduce a digest
@@ -698,33 +705,28 @@ fn item_heading_re() -> &'static Regex {
     })
 }
 
-/// Split the text between two images into (previous image's caption, next
-/// image's heading). Trailing numbered heading lines belong to the next image;
-/// everything else stays with the image that precedes it.
-fn split_between_images(seg: &str, prev_len: usize) -> (String, String) {
-    let lines: Vec<&str> = seg.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    if lines.is_empty() { return (String::new(), String::new()); }
-    let mut split_at = lines.len();
-    // Only trailing numbered heading lines are peeled off, so a heading never
-    // steals the preceding image's explanatory paragraph.
-    while split_at > 0 && item_heading_re().is_match(lines[split_at - 1]) {
-        split_at -= 1;
-    }
-    if split_at < lines.len() {
-        return (lines[..split_at].join("\n"), lines[split_at..].join("\n"));
-    }
-    if prev_len >= 80 && seg.chars().count() <= 80 {
-        return (String::new(), seg.trim().to_string());
-    }
-    (seg.trim().to_string(), String::new())
+/// Bracket-style headings (`【1】…`, `[2]…`) used to separate the boilerplate
+/// lead block of a numbered digest from its first item. Ordinary numbered list
+/// lines (`1、…`) are excluded so a list in the disclaimer is not mistaken for
+/// an item heading.
+fn bracketed_heading_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^\s*(?:【\s*\d+\s*】|\[\s*\d+\s*\])").unwrap())
 }
 
 /// Detect image-first articles and pair every image with the text that belongs
-/// to it. Text segments are taken strictly between consecutive `<img>` tags,
-/// so each paragraph is assigned exactly once and cannot drift to the wrong
-/// picture. A short segment after a long caption is treated as the next
-/// picture's heading (common in numbered digests like 喷嚏图卦); everything
-/// else extends the preceding picture's caption.
+/// to it. Two layouts are recognized automatically:
+///
+/// * **Text above image** (e.g. 喷嚏图卦): each numbered heading + description
+///   precedes its picture. A segment starting with a numbered heading is
+///   assigned to the next image; text before the first image is split into
+///   intro boilerplate and the first item.
+/// * **Text below image** (typical photo set): the caption follows its
+///   picture, so a segment without a heading extends the previous image.
+///
+/// Trailing numbered heading lines are always peeled off for the next image,
+/// and unnumbered galleries whose lead is substantial while the tail is empty
+/// are treated as text-above as well.
 fn gallery_tiles(body: &str) -> Option<(Vec<GalleryTile>, String)> {
     let mut matches: Vec<(usize, usize, String)> = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -757,31 +759,92 @@ fn gallery_tiles(body: &str) -> Option<(Vec<GalleryTile>, String)> {
     let is_gallery = (n >= 3 && text_len <= 120 * n) || (n >= 5 && text_len <= 220 * n);
     if !is_gallery { return None; }
 
-    let mut captions: Vec<String> = vec![String::new(); n];
+    let mut above: Vec<String> = vec![String::new(); n];
+    let mut below: Vec<String> = vec![String::new(); n];
+
+    // Text before the first image: split boilerplate from the first item when
+    // the lead contains a numbered heading, otherwise keep a short lead as the
+    // first picture's heading and collapse a long block into the intro.
+    let lead = parts[0].trim();
+    let mut intro = String::new();
+    if !lead.is_empty() {
+        let lines = non_empty_lines(lead);
+        if let Some(pos) = lines.iter().position(|l| bracketed_heading_re().is_match(l)) {
+            intro = lines[..pos].join("\n");
+            above[0] = join_caption(&above[0], &lines[pos..].join("\n"));
+        } else if lead.chars().count() <= 600 {
+            above[0] = join_caption(&above[0], lead);
+        } else {
+            intro = lead.to_string();
+        }
+    }
+
+    // Decide whether unmarked segments belong to the next image (text-above
+    // layout). Numbered digests are already handled per segment below; this
+    // fallback only applies when no segment carries a heading and the article
+    // has a substantial lead but (almost) no trailing text.
+    let nonempty_segments = (1..n).filter(|k| !parts[*k].trim().is_empty()).count();
+    let heading_starts = (1..n)
+        .filter(|k| {
+            non_empty_lines(parts[*k].trim())
+                .first()
+                .is_some_and(|l| item_heading_re().is_match(l))
+        })
+        .count();
+    let seg_chars: usize = (1..n).map(|k| parts[k].chars().count()).sum();
+    let avg_seg = if nonempty_segments > 0 { seg_chars / nonempty_segments } else { 0 };
+    let text_above_default = heading_starts == 0
+        && lead.chars().count() >= 80
+        && parts[n].trim().chars().count() <= 40
+        && avg_seg >= 80;
+
     for k in 1..n {
         let seg = parts[k].trim();
-        let prev_len = captions[k - 1].chars().count();
-        let (prev_part, next_part) = split_between_images(seg, prev_len);
-        captions[k - 1] = join_caption(&captions[k - 1], &prev_part);
-        captions[k] = join_caption(&captions[k], &next_part);
+        if seg.is_empty() { continue; }
+        let lines = non_empty_lines(seg);
+        if item_heading_re().is_match(lines[0]) {
+            // Heading + description introduce the next image (text above).
+            above[k] = join_caption(&above[k], seg);
+            continue;
+        }
+        // Trailing numbered heading lines belong to the next image.
+        let mut split_at = lines.len();
+        while split_at > 0 && item_heading_re().is_match(lines[split_at - 1]) {
+            split_at -= 1;
+        }
+        if split_at < lines.len() {
+            let prev_part = lines[..split_at].join("\n");
+            let next_part = lines[split_at..].join("\n");
+            below[k - 1] = join_caption(&below[k - 1], &prev_part);
+            above[k] = join_caption(&above[k], &next_part);
+            continue;
+        }
+        if text_above_default {
+            above[k] = join_caption(&above[k], seg);
+            continue;
+        }
+        // Default text-below layout. A short segment after a long caption is
+        // treated as the next picture's heading.
+        let prev_len = above[k - 1].chars().count() + below[k - 1].chars().count();
+        if prev_len >= 80 && seg.chars().count() <= 80 {
+            above[k] = join_caption(&above[k], seg);
+        } else {
+            below[k - 1] = join_caption(&below[k - 1], seg);
+        }
     }
     let tail = parts[n].trim();
     if !tail.is_empty() {
-        captions[n - 1] = join_caption(&captions[n - 1], tail);
-    }
-
-    // Text before the first image: a short lead belongs to the first picture;
-    // a long boilerplate/disclaimer block is collapsed above the waterfall.
-    let mut intro = parts[0].trim().to_string();
-    if !intro.is_empty() && intro.chars().count() <= 600 {
-        captions[0] = join_caption(&intro, &captions[0]);
-        intro.clear();
+        below[n - 1] = join_caption(&below[n - 1], tail);
     }
 
     let tiles = matches
         .iter()
         .enumerate()
-        .map(|(i, (_, _, tag))| GalleryTile { img: tag.clone(), caption: captions[i].clone() })
+        .map(|(i, (_, _, tag))| GalleryTile {
+            img: tag.clone(),
+            above: above[i].clone(),
+            below: below[i].clone(),
+        })
         .collect();
     Some((tiles, intro))
 }
@@ -814,6 +877,7 @@ body.gallery-body { max-width: 1100px; padding: 22px var(--margin) 80px; }
   padding: 10px 12px 12px; font-size: 0.88em; line-height: 1.6;
   color: var(--fg); overflow-wrap: break-word;
 }
+.gallery-grid .tile figcaption.cap-above { padding: 12px 12px 10px; }
 .gallery-grid .tile figcaption p { margin: 0 0 0.6em; text-indent: 0; }
 .gallery-grid .tile figcaption p:last-child { margin-bottom: 0; }
 .dews-lb {
@@ -877,10 +941,15 @@ fn render_gallery(
     body.push_str("<div class=\"gallery-grid\">");
     for tile in tiles {
         body.push_str("<figure class=\"tile\">");
+        if !tile.above.is_empty() {
+            body.push_str("<figcaption class=\"cap-above\">");
+            append_escaped_lines(&mut body, &tile.above);
+            body.push_str("</figcaption>");
+        }
         body.push_str(&tile.img);
-        if !tile.caption.is_empty() {
+        if !tile.below.is_empty() {
             body.push_str("<figcaption>");
-            append_escaped_lines(&mut body, &tile.caption);
+            append_escaped_lines(&mut body, &tile.below);
             body.push_str("</figcaption>");
         }
         body.push_str("</figure>");
@@ -1343,29 +1412,110 @@ mod tests {
 
     #[test]
     fn photo_digest_pairs_numbered_headings_with_following_image() {
-        // Mirror dapenti 图卦: numbered heading before the image, short caption
-        // after it, repeated for each item.
+        // Mirror dapenti 图卦: each item's heading + description sits *above*
+        // its image; a continuation paragraph may follow an image, and one
+        // story can hold several images.
         let body = concat!(
-            "<p>免责声明：以下内容仅供参考。</p>",
-            "<p>【1】第一条标题</p><p><img src=\"https://example.com/1.jpg\"></p><p>第一张图的说明文字。</p>",
-            "<p>【2】第二条标题</p><p><img src=\"https://example.com/2.jpg\"></p><p>第二张图的说明文字。</p>",
-            "<p>【3】第三条标题</p><p><img src=\"https://example.com/3.jpg\"></p><p>第三张图的说明文字。</p>",
+            "<p>免责申明：以下内容仅供参考。</p>",
+            "<p>【1】第一条标题</p>",
+            "<p>第一条的详细说明文字，位于图片上方。</p>",
+            "<p><img src=\"https://example.com/1.jpg\"></p>",
+            "<p>第一张图片下方的补充文字。</p>",
+            "<p><img src=\"https://example.com/2.jpg\"></p>",
+            "<p><img src=\"https://example.com/3.jpg\"></p>",
+            "<p>【2】第二条标题</p>",
+            "<p>第二条的详细说明文字，也位于图片上方。</p>",
+            "<p><img src=\"https://example.com/4.jpg\"></p>",
+            "<p>【3】第三条标题</p>",
+            "<p><img src=\"https://example.com/5.jpg\"></p>",
         );
         let (tiles, intro) = gallery_tiles(body).expect("image-heavy digest should match");
-        assert_eq!(tiles.len(), 3);
+        assert_eq!(tiles.len(), 5);
+        // Boilerplate before the first numbered item becomes the intro.
+        assert!(intro.contains("免责申明"));
+        assert!(!intro.contains("【1】"));
+        // Item 1 text sits above image 1 and never leaks into image 3.
         assert!(tiles[0].img.contains("1.jpg"));
-        assert!(tiles[0].caption.contains("【1】第一条标题"));
-        assert!(tiles[0].caption.contains("免责声明"));
-        assert!(tiles[0].caption.contains("第一张图的说明文字"));
-        assert!(!tiles[0].caption.contains("【2】"));
-        assert!(tiles[1].img.contains("2.jpg"));
-        assert!(tiles[1].caption.contains("【2】第二条标题"));
-        assert!(tiles[1].caption.contains("第二张图的说明文字"));
-        assert!(!tiles[1].caption.contains("【3】"));
-        assert!(tiles[2].img.contains("3.jpg"));
-        assert!(tiles[2].caption.contains("【3】第三条标题"));
-        assert!(tiles[2].caption.contains("第三张图的说明文字"));
+        assert!(tiles[0].above.contains("【1】第一条标题"));
+        assert!(tiles[0].above.contains("第一条的详细说明文字"));
+        assert!(!tiles[0].above.contains("【2】"));
+        assert!(tiles[0].below.contains("第一张图片下方的补充文字"));
+        // Text after image 1 stays with image 1, not the next story.
+        assert!(tiles[1].above.is_empty());
+        assert!(tiles[1].below.is_empty());
+        assert!(tiles[2].above.is_empty());
+        assert!(tiles[2].below.is_empty());
+        // Item 2 text sits above image 4 and must not stay on image 3.
+        assert!(tiles[3].img.contains("4.jpg"));
+        assert!(tiles[3].above.contains("【2】第二条标题"));
+        assert!(tiles[3].above.contains("第二条的详细说明文字"));
+        assert!(!tiles[3].above.contains("【1】"));
+        assert!(!tiles[3].above.contains("【3】"));
+        assert!(tiles[3].below.is_empty());
+        assert!(tiles[4].img.contains("5.jpg"));
+        assert!(tiles[4].above.contains("【3】第三条标题"));
+        assert!(tiles[4].below.is_empty());
+
+        // Rendering keeps the above-caption before its image.
+        let out = render(Some(body), None, false, 15, None, ReadingStyle::default());
+        assert!(out.contains("figcaption class=\"cap-above\""));
+        assert!(out.find("【2】第二条标题").unwrap() < out.find("4.jpg").unwrap());
+        assert!(out.find("4.jpg").unwrap() < out.find("【3】第三条标题").unwrap());
+    }
+
+    #[test]
+    fn photo_set_keeps_captions_below_their_image() {
+        let body = concat!(
+            "<p><img src=\"https://example.com/1.jpg\"></p><p>第一张配文。</p>",
+            "<p><img src=\"https://example.com/2.jpg\"></p><p>第二张配文。</p>",
+            "<p><img src=\"https://example.com/3.jpg\"></p><p>第三张配文。</p>",
+        );
+        let (tiles, intro) = gallery_tiles(body).expect("photo set should match");
+        assert_eq!(tiles.len(), 3);
         assert!(intro.is_empty());
+        for (i, tile) in tiles.iter().enumerate() {
+            assert!(tile.above.is_empty(), "tile {i} should have no above-caption");
+            assert!(tile.below.contains(&format!("第{}张配文", ["一", "二", "三"][i])));
+        }
+        let out = render(Some(body), None, false, 15, None, ReadingStyle::default());
+        assert!(!out.contains("figcaption class=\"cap-above\""));
+    }
+
+    #[test]
+    fn caption_below_with_trailing_heading_moves_heading_to_next_image() {
+        let body = concat!(
+            "<p><img src=\"https://example.com/1.jpg\"></p><p>第一张配文。</p><p>【2】第二条标题</p>",
+            "<p><img src=\"https://example.com/2.jpg\"></p><p>第二张配文。</p><p>【3】第三条标题</p>",
+            "<p><img src=\"https://example.com/3.jpg\"></p><p>第三张配文。</p>",
+        );
+        let (tiles, _) = gallery_tiles(body).expect("digest should match");
+        assert_eq!(tiles.len(), 3);
+        assert!(tiles[0].above.is_empty());
+        assert_eq!(tiles[0].below, "第一张配文。");
+        assert_eq!(tiles[1].above, "【2】第二条标题");
+        assert_eq!(tiles[1].below, "第二张配文。");
+        assert_eq!(tiles[2].above, "【3】第三条标题");
+        assert_eq!(tiles[2].below, "第三张配文。");
+    }
+
+    #[test]
+    fn unnumbered_paragraphs_above_images_are_detected() {
+        let para = |i: usize| format!("这是第{i}段说明文字，长度足够长，用来模拟那种没有编号标题、每张图片上方都配有一段介绍文字的图文文章；正常情况下，这一段文字会明显超过八十个字符，读者需要先读完它，再往下看对应的那张图片。");
+        let body = format!(
+            "<p>{}</p><p><img src=\"https://example.com/1.jpg\"></p>\
+             <p>{}</p><p><img src=\"https://example.com/2.jpg\"></p>\
+             <p>{}</p><p><img src=\"https://example.com/3.jpg\"></p>",
+            para(0), para(1), para(2)
+        );
+        let (tiles, intro) = gallery_tiles(&body).expect("image-heavy article should match");
+        assert_eq!(tiles.len(), 3);
+        assert!(intro.is_empty());
+        assert!(tiles[0].above.contains("第0段说明文字"));
+        assert!(tiles[1].above.contains("第1段说明文字"));
+        assert!(tiles[2].above.contains("第2段说明文字"));
+        for tile in &tiles {
+            assert!(tile.below.is_empty());
+        }
     }
 
     #[test]
