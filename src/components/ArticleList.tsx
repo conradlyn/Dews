@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import type { AppData, Article, Scope } from "../types";
 
 interface Props {
@@ -99,7 +99,12 @@ const ArticleRow = memo(function ArticleRow({
   return (
     <article
       className={`article-row${article.is_read ? " read" : ""}${selected ? " selected" : ""}${largeThumb ? " thumb-large" : ""}`}
-      style={{ animationDelay: `${Math.min(index, 9) * 52}ms` }}
+      style={
+        {
+          animationDelay: `${Math.min(index, 9) * 52}ms`,
+          "--title-fs": `${look.titleFontSize}px`,
+        } as CSSProperties
+      }
       onClick={() => onSelect(article.id)}
     >
       {showThumb ? (

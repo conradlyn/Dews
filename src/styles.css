@@ -1085,6 +1085,14 @@ body.splitter-idle .splitter { cursor: default !important; }
 }
 .article-row .star:not(:disabled):hover { color: var(--fg); background: transparent; }
 .article-row .star.on { color: #e3a008; }
+/* Compact rows (no / small / medium thumbnail): the star is a flex sibling of
+   .body and its glyph sits at the top of its own line box, while the title's
+   first-line glyph sits half a leading lower (line-height 1.4 -> 0.2 * font
+   size). Shift the star by that half-leading so its top aligns with the first
+   line of the title at any configured title font size. */
+.article-row:not(.thumb-large) .star {
+  margin-top: calc(var(--title-fs, 13px) * 0.2);
+}
 
 /* Large thumbnail: image spans the row, title/meta/snippet sit below it.
    The star rides on the meta line at the far right so it does not take a
