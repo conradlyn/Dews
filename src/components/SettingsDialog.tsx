@@ -57,6 +57,7 @@ const READING_DEFAULTS: Partial<AppSettings> = {
   reading_line_height: 1.85,
   reading_indent: 0,
   toc_mode: "auto",
+  gallery_columns: 3,
   mark_as_read_on_open: true,
   mark_as_read_when_next: true,
   filter: "all",
@@ -184,7 +185,11 @@ function sanitizeSettings(raw: unknown, base: AppSettings): Partial<AppSettings>
     if (key in enums) {
       if (typeof value === "string" && enums[key].includes(value)) out[key] = value;
     } else if (typeof sample === "number") {
-      if (typeof value === "number" && Number.isFinite(value)) out[key] = value;
+      if (typeof value === "number" && Number.isFinite(value)) {
+        out[key] = key === "gallery_columns"
+          ? Math.min(4, Math.max(2, Math.round(value)))
+          : value;
+      }
     } else if (typeof sample === "boolean") {
       if (typeof value === "boolean") out[key] = value;
     } else if (typeof sample === "string" && typeof value === "string") {
@@ -677,6 +682,20 @@ export default function SettingsDialog({
                   </select>
                   <p className="about-hint span-all">
                     正文有三个以上标题时才生成目录；「自动」在阅读栏足够宽时直接展开，否则收成一个悬浮按钮。
+                  </p>
+                  <label>图片瀑布列数</label>
+                  <select
+                    value={settings.gallery_columns}
+                    onChange={(e) =>
+                      onChange({ gallery_columns: Number(e.target.value) })
+                    }
+                  >
+                    <option value={2}>2 列</option>
+                    <option value={3}>3 列</option>
+                    <option value={4}>4 列</option>
+                  </select>
+                  <p className="about-hint span-all">
+                    图片为主的文章（如每日图卦、摄影图集）自动改用图文瀑布流，每张图片与对应配文组成一张卡片；列数控制同时显示的列数。
                   </p>
                   <label>打开文章即已读</label>
                   <div className="field-row">

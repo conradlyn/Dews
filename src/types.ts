@@ -95,6 +95,8 @@ export interface AppSettings {
   /** Reading-pane outline: "auto" expands when wide, "button" hides behind a
    *  floating button, "off" disables it. */
   toc_mode: "auto" | "button" | "off";
+  /** Column count (2..4) for the image-first waterfall reading layout. */
+  gallery_columns: number;
   /** Keyword rules applied to incoming articles. */
   filter_rules: FilterRule[];
 }

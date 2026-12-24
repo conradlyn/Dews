@@ -236,6 +236,10 @@ pub struct AppSettings {
     /// is room, "button" always starts as a floating button, "off" disables it.
     #[serde(default = "default_toc_mode")]
     pub toc_mode: String,
+    /// Reading pane: column count (2..4) for the image-first waterfall layout
+    /// used when an article is detected as image-heavy.
+    #[serde(default = "default_gallery_columns")]
+    pub gallery_columns: i32,
     /// Keyword filter rules applied to incoming articles.
     #[serde(default)]
     pub filter_rules: Vec<FilterRule>,
@@ -245,6 +249,7 @@ fn default_reading_margin() -> i32 { 34 }
 fn default_reading_line_height() -> f64 { 1.85 }
 fn default_reading_indent() -> i32 { 0 }
 fn default_toc_mode() -> String { "auto".to_string() }
+fn default_gallery_columns() -> i32 { 3 }
 fn default_button_style() -> String { "icon-text".to_string() }
 fn default_article_title_font_family() -> String { "Microsoft YaHei".to_string() }
 fn default_article_title_font_size() -> f64 { 13.0 }
@@ -282,6 +287,7 @@ impl Default for AppSettings {
             reading_line_height: 1.85,
             reading_indent: 0,
             toc_mode: default_toc_mode(),
+            gallery_columns: default_gallery_columns(),
             filter_rules: Vec::new(),
         }
     }

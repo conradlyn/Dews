@@ -508,6 +508,7 @@ pub fn get_article_html(
             line_height: settings.reading_line_height,
             indent_chars: settings.reading_indent,
             toc: article_html::TocMode::from_setting(&settings.toc_mode),
+            gallery_columns: settings.gallery_columns,
         },
     );
     if page.contains("</body>") {
@@ -760,6 +761,7 @@ pub async fn fetch_full_text(
                 line_height: s.reading_line_height,
                 indent_chars: s.reading_indent,
                 toc: article_html::TocMode::from_setting(&s.toc_mode),
+                gallery_columns: s.gallery_columns,
             },
         )
     };

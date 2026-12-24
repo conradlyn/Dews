@@ -1,6 +1,8 @@
 //! Self-contained styled HTML for the reading pane, ported from ArticleHtmlRenderer.cs.
 //! Scripts and event handlers are stripped; only presentation CSS is injected.
 
+use super::html;
+use html_escape::encode_text;
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -267,11 +269,12 @@ pub struct ReadingStyle {
     pub line_height: f64,
     pub indent_chars: i32,
     pub toc: TocMode,
+    pub gallery_columns: i32,
 }
 
 impl Default for ReadingStyle {
     fn default() -> Self {
-        Self { margin_px: 34, line_height: 1.85, indent_chars: 0, toc: TocMode::Auto }
+        Self { margin_px: 34, line_height: 1.85, indent_chars: 0, toc: TocMode::Auto, gallery_columns: 3 }
     }
 }
 
@@ -646,6 +649,289 @@ fn normalize_image_urls(html: &str) -> String {
         .into_owned()
 }
 
+// ---------------------------------------------------------------------------
+// Image-first ("photo gallery") reading layout
+//
+// No single industry-standard threshold exists for "image-heavy article", so
+// this follows common RSS-reader engineering practice: count distinct real
+// content images (after lazy-src promotion, tracking-pixel removal and URL
+// de-duplication) and compare them with plain-text length. Two signals are
+// combined so both pure photo sets and long caption-heavy digests (e.g.
+// dapenti's daily 图卦, ~20-40 images with a short paragraph per image) match,
+// while a normal article with one or two illustrations does not.
+// ---------------------------------------------------------------------------
+
+fn tiny_dim_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"(?i)\b(?:width|height)\s*=\s*"?(\d+)"?"#).unwrap())
+}
+
+fn img_src_attr(tag: &str) -> String {
+    img_attr_re()
+        .captures_iter(tag)
+        .find(|c| c.get(1).is_some_and(|n| n.as_str().eq_ignore_ascii_case("src")))
+        .and_then(|c| c.get(2).or_else(|| c.get(3)).or_else(|| c.get(4)))
+        .map(|m| m.as_str().trim().to_string())
+        .unwrap_or_default()
+}
+
+struct GalleryTile {
+    img: String,
+    caption: String,
+}
+
+fn join_caption(a: &str, b: &str) -> String {
+    let a = a.trim();
+    let b = b.trim();
+    if a.is_empty() { b.to_string() }
+    else if b.is_empty() { a.to_string() }
+    else { format!("{a}\n{b}") }
+}
+
+/// Numbered headings like `【1】…` / `[2]…` / `3. …` that introduce a digest
+/// item. In photo digests (e.g. 喷嚏图卦) the heading often sits right before
+/// the image instead of after it, so it must be paired with the *next* image.
+fn item_heading_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^\s*(?:【\s*\d+\s*】|\[\s*\d+\s*\]|\d{1,3}\s*[.、)）])").unwrap()
+    })
+}
+
+/// Split the text between two images into (previous image's caption, next
+/// image's heading). Trailing numbered heading lines belong to the next image;
+/// everything else stays with the image that precedes it.
+fn split_between_images(seg: &str, prev_len: usize) -> (String, String) {
+    let lines: Vec<&str> = seg.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    if lines.is_empty() { return (String::new(), String::new()); }
+    let mut split_at = lines.len();
+    // Only trailing numbered heading lines are peeled off, so a heading never
+    // steals the preceding image's explanatory paragraph.
+    while split_at > 0 && item_heading_re().is_match(lines[split_at - 1]) {
+        split_at -= 1;
+    }
+    if split_at < lines.len() {
+        return (lines[..split_at].join("\n"), lines[split_at..].join("\n"));
+    }
+    if prev_len >= 80 && seg.chars().count() <= 80 {
+        return (String::new(), seg.trim().to_string());
+    }
+    (seg.trim().to_string(), String::new())
+}
+
+/// Detect image-first articles and pair every image with the text that belongs
+/// to it. Text segments are taken strictly between consecutive `<img>` tags,
+/// so each paragraph is assigned exactly once and cannot drift to the wrong
+/// picture. A short segment after a long caption is treated as the next
+/// picture's heading (common in numbered digests like 喷嚏图卦); everything
+/// else extends the preceding picture's caption.
+fn gallery_tiles(body: &str) -> Option<(Vec<GalleryTile>, String)> {
+    let mut matches: Vec<(usize, usize, String)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for m in img_tag_re().find_iter(body) {
+        let tag = m.as_str();
+        let src = img_src_attr(tag);
+        if src.is_empty() || is_tracking_pixel(&src) || is_blank_placeholder(&src) { continue; }
+        // Ignore explicitly tiny icons/avatars (all declared dimensions <= 60px).
+        let dims: Vec<i32> = tiny_dim_re()
+            .captures_iter(tag)
+            .filter_map(|c| c.get(1).and_then(|v| v.as_str().parse::<i32>().ok()))
+            .collect();
+        if !dims.is_empty() && dims.iter().all(|v| *v > 0 && *v <= 60) { continue; }
+        if !seen.insert(src) { continue; }
+        matches.push((m.start(), m.end(), tag.to_string()));
+    }
+    let n = matches.len();
+    if n < 3 { return None; }
+
+    // Plain-text segments: parts[k] lies between image k-1 and image k.
+    let mut parts: Vec<String> = Vec::with_capacity(n + 1);
+    let mut cursor = 0;
+    for (start, end, _) in &matches {
+        parts.push(html::to_text(Some(&body[cursor..*start]), 20_000));
+        cursor = *end;
+    }
+    parts.push(html::to_text(Some(&body[cursor..]), 20_000));
+    let text_len: usize = parts.iter().map(|p| p.chars().count()).sum();
+    // >=3 images at <=120 chars/image, or >=5 images at <=220 chars/image.
+    let is_gallery = (n >= 3 && text_len <= 120 * n) || (n >= 5 && text_len <= 220 * n);
+    if !is_gallery { return None; }
+
+    let mut captions: Vec<String> = vec![String::new(); n];
+    for k in 1..n {
+        let seg = parts[k].trim();
+        let prev_len = captions[k - 1].chars().count();
+        let (prev_part, next_part) = split_between_images(seg, prev_len);
+        captions[k - 1] = join_caption(&captions[k - 1], &prev_part);
+        captions[k] = join_caption(&captions[k], &next_part);
+    }
+    let tail = parts[n].trim();
+    if !tail.is_empty() {
+        captions[n - 1] = join_caption(&captions[n - 1], tail);
+    }
+
+    // Text before the first image: a short lead belongs to the first picture;
+    // a long boilerplate/disclaimer block is collapsed above the waterfall.
+    let mut intro = parts[0].trim().to_string();
+    if !intro.is_empty() && intro.chars().count() <= 600 {
+        captions[0] = join_caption(&intro, &captions[0]);
+        intro.clear();
+    }
+
+    let tiles = matches
+        .iter()
+        .enumerate()
+        .map(|(i, (_, _, tag))| GalleryTile { img: tag.clone(), caption: captions[i].clone() })
+        .collect();
+    Some((tiles, intro))
+}
+
+const GALLERY_CSS: &str = r#"
+/* Image-first waterfall: browser-balanced multi-column masonry. Each figure
+   holds one image plus its paired caption and is never split across columns,
+   so text always stays with the picture it describes. */
+body.gallery-body { max-width: 1100px; padding: 22px var(--margin) 80px; }
+.gallery-intro {
+  margin: 0 0 18px; padding: 10px 14px; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--code-bg); color: var(--muted);
+  font-size: 0.9em; line-height: 1.6;
+}
+.gallery-intro summary { cursor: pointer; user-select: none; color: var(--fg); }
+.gallery-intro-text { margin-top: 10px; }
+.gallery-intro-text p { margin: 0 0 0.7em; text-indent: 0; }
+.gallery-grid { columns: __COLS__; column-gap: 14px; column-fill: balance; }
+.gallery-grid .tile {
+  display: inline-block; width: 100%; margin: 0 0 14px; padding: 0;
+  break-inside: avoid; page-break-inside: avoid;
+  border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
+  background: var(--code-bg);
+}
+.gallery-grid .tile img {
+  display: block; width: 100%; max-width: 100%; height: auto; margin: 0;
+  border-radius: 0; cursor: zoom-in;
+}
+.gallery-grid .tile figcaption {
+  padding: 10px 12px 12px; font-size: 0.88em; line-height: 1.6;
+  color: var(--fg); overflow-wrap: break-word;
+}
+.gallery-grid .tile figcaption p { margin: 0 0 0.6em; text-indent: 0; }
+.gallery-grid .tile figcaption p:last-child { margin-bottom: 0; }
+.dews-lb {
+  position: fixed; inset: 0; z-index: 99; display: grid; place-items: center;
+  padding: 24px; background: rgba(0,0,0,0.86); cursor: zoom-out;
+}
+.dews-lb[hidden] { display: none; }
+.dews-lb img { max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; }
+"#;
+
+const GALLERY_JS: &str = r#"<script>
+(function () {
+  var box = document.getElementById('dews-lb');
+  var zoom = box && box.querySelector('img');
+  if (!box || !zoom) return;
+  document.addEventListener('click', function (e) {
+    var img = e.target && e.target.closest ? e.target.closest('.tile img') : null;
+    if (!img) return;
+    e.preventDefault();
+    zoom.src = img.getAttribute('src') || '';
+    box.hidden = false;
+  });
+  box.addEventListener('click', function () { box.hidden = true; zoom.removeAttribute('src'); });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !box.hidden) { box.hidden = true; zoom.removeAttribute('src'); }
+  });
+})();
+</script>"#;
+
+fn append_escaped_lines(out: &mut String, text: &str) {
+    for line in text.lines() {
+        out.push_str("<p>");
+        out.push_str(&encode_text(line).into_owned());
+        out.push_str("</p>");
+    }
+}
+
+fn render_gallery(
+    tiles: &[GalleryTile],
+    intro: &str,
+    base_tag: &str,
+    style: &ReadingStyle,
+    font: &str,
+    size: i32,
+    margin: i32,
+    bg: &str,
+    fg: &str,
+    muted: &str,
+    border: &str,
+    code_bg: &str,
+    scroll_thumb: &str,
+    scroll_thumb_hover: &str,
+) -> String {
+    let cols = style.gallery_columns.clamp(2, 4);
+    let mut body = String::new();
+    if !intro.is_empty() {
+        body.push_str("<details class=\"gallery-intro\"><summary>导语 / 声明</summary><div class=\"gallery-intro-text\">");
+        append_escaped_lines(&mut body, intro);
+        body.push_str("</div></details>");
+    }
+    body.push_str("<div class=\"gallery-grid\">");
+    for tile in tiles {
+        body.push_str("<figure class=\"tile\">");
+        body.push_str(&tile.img);
+        if !tile.caption.is_empty() {
+            body.push_str("<figcaption>");
+            append_escaped_lines(&mut body, &tile.caption);
+            body.push_str("</figcaption>");
+        }
+        body.push_str("</figure>");
+    }
+    body.push_str("</div><div id=\"dews-lb\" class=\"dews-lb\" hidden><img alt=\"\"></div>");
+
+    let css = GALLERY_CSS.replace("__COLS__", &cols.to_string());
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{base_tag}
+<style>
+:root {{
+  --bg: {bg};
+  --fg: {fg};
+  --muted: {muted};
+  --border: {border};
+  --code-bg: {code_bg};
+  --font-size: {size}px;
+  --reading-font: "{font}";
+  --margin: {margin}px;
+  --scroll-thumb: {scroll_thumb};
+  --scroll-thumb-hover: {scroll_thumb_hover};
+}}
+* {{ box-sizing: border-box; }}
+html {{ background: var(--bg); }}
+body {{
+  margin: 0 auto;
+  font-family: var(--reading-font), -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", sans-serif;
+  font-size: var(--font-size);
+  color: var(--fg);
+  background: var(--bg);
+  overflow-wrap: break-word;
+}}
+{css}
+{SCROLL_CSS}
+</style>
+</head>
+<body class="gallery-body">
+{body}
+{SCROLL_JS}
+{GALLERY_JS}
+</body>
+</html>
+"#
+    )
+}
+
 pub fn render(html: Option<&str>, base_url: Option<&str>, dark: bool, font_size: i32, font_family: Option<&str>, style: ReadingStyle) -> String {
     let mut body = clean(html);
     if body.trim().is_empty() {
@@ -692,6 +978,16 @@ pub fn render(html: Option<&str>, base_url: Option<&str>, dark: bool, font_size:
             "0 8px 24px rgba(15,23,42,0.14)",
         )
     };
+
+    // Image-first articles switch to the paired waterfall layout instead of the
+    // prose column. `body` is already normalized (lazy src promoted, tracking
+    // pixels dropped), so the same Referer image-repair pipeline still applies.
+    if let Some((tiles, intro)) = gallery_tiles(&body) {
+        return render_gallery(
+            &tiles, &intro, &base_tag, &style, &font, size, margin,
+            bg, fg, muted, border, code_bg, scroll_thumb, scroll_thumb_hover,
+        );
+    }
 
     // The scrollbar script is always needed; the outline only when enabled.
     let mut extra_css = String::from(SCROLL_CSS);
@@ -879,7 +1175,7 @@ mod tests {
             false,
             16,
             None,
-            ReadingStyle { margin_px: 64, line_height: 2.1, indent_chars: 2, toc: TocMode::Auto },
+            ReadingStyle { margin_px: 64, line_height: 2.1, indent_chars: 2, toc: TocMode::Auto, gallery_columns: 3 },
         );
         assert!(out.contains("--margin: 64px;"));
         assert!(out.contains("--line-height: 2.1"));
@@ -908,7 +1204,7 @@ mod tests {
             false,
             16,
             None,
-            ReadingStyle { margin_px: 34, line_height: 1.85, indent_chars: 2, toc: TocMode::Off },
+            ReadingStyle { margin_px: 34, line_height: 1.85, indent_chars: 2, toc: TocMode::Off, gallery_columns: 3 },
         );
         assert!(out.contains("<p data-dews-indent=\"native\">　　【财新网】正文第一段。</p>"));
         assert!(out.contains("<p data-dews-indent=\"native\">&emsp;&emsp;实体空格缩进</p>"));
@@ -931,7 +1227,7 @@ mod tests {
             false,
             16,
             None,
-            ReadingStyle { margin_px: 34, line_height: 1.85, indent_chars: 0, toc: TocMode::Off },
+            ReadingStyle { margin_px: 34, line_height: 1.85, indent_chars: 0, toc: TocMode::Off, gallery_columns: 3 },
         );
         assert!(out.contains("<p>　　【财新网】正文第一段。</p>"));
         assert!(!out.contains("data-dews-indent=\"native\""));
@@ -1043,5 +1339,64 @@ mod tests {
         assert!(out.contains("font-family: var(--reading-font)"));
         assert_eq!(sanitize_font_family(Some("Arial\"; color:red")), "Arial color:red");
         assert_eq!(sanitize_font_family(Some("  ")), "Microsoft YaHei");
+    }
+
+    #[test]
+    fn photo_digest_pairs_numbered_headings_with_following_image() {
+        // Mirror dapenti 图卦: numbered heading before the image, short caption
+        // after it, repeated for each item.
+        let body = concat!(
+            "<p>免责声明：以下内容仅供参考。</p>",
+            "<p>【1】第一条标题</p><p><img src=\"https://example.com/1.jpg\"></p><p>第一张图的说明文字。</p>",
+            "<p>【2】第二条标题</p><p><img src=\"https://example.com/2.jpg\"></p><p>第二张图的说明文字。</p>",
+            "<p>【3】第三条标题</p><p><img src=\"https://example.com/3.jpg\"></p><p>第三张图的说明文字。</p>",
+        );
+        let (tiles, intro) = gallery_tiles(body).expect("image-heavy digest should match");
+        assert_eq!(tiles.len(), 3);
+        assert!(tiles[0].img.contains("1.jpg"));
+        assert!(tiles[0].caption.contains("【1】第一条标题"));
+        assert!(tiles[0].caption.contains("免责声明"));
+        assert!(tiles[0].caption.contains("第一张图的说明文字"));
+        assert!(!tiles[0].caption.contains("【2】"));
+        assert!(tiles[1].img.contains("2.jpg"));
+        assert!(tiles[1].caption.contains("【2】第二条标题"));
+        assert!(tiles[1].caption.contains("第二张图的说明文字"));
+        assert!(!tiles[1].caption.contains("【3】"));
+        assert!(tiles[2].img.contains("3.jpg"));
+        assert!(tiles[2].caption.contains("【3】第三条标题"));
+        assert!(tiles[2].caption.contains("第三张图的说明文字"));
+        assert!(intro.is_empty());
+    }
+
+    #[test]
+    fn prose_with_two_images_keeps_regular_reading_layout() {
+        let mut body = String::new();
+        for i in 0..20 {
+            body.push_str(&format!("<p>这是正文的第{i}段，用来模拟一篇以文字为主、只配了少量插图的普通文章。</p>"));
+            if i == 5 || i == 14 {
+                body.push_str(&format!("<p><img src=\"https://example.com/p{i}.jpg\"></p>"));
+            }
+        }
+        assert!(gallery_tiles(&body).is_none());
+        let out = render(Some(&body), None, false, 15, None, ReadingStyle::default());
+        assert!(!out.contains("gallery-grid"));
+    }
+
+    #[test]
+    fn gallery_render_honors_configured_column_count() {
+        let mut body = String::new();
+        for i in 1..=5 {
+            body.push_str(&format!(
+                "<p><img src=\"https://example.com/g{i}.jpg\"></p><p>第{i}张图的配文。</p>"
+            ));
+        }
+        let out = render(
+            Some(&body), None, false, 15, None,
+            ReadingStyle { gallery_columns: 4, ..ReadingStyle::default() },
+        );
+        assert!(out.contains("gallery-grid"));
+        assert!(out.contains("columns: 4;"));
+        assert_eq!(out.matches("class=\"tile\"").count(), 5);
+        assert!(out.contains("is-scrolling"));
     }
 }
