@@ -388,6 +388,18 @@ button:hover:not(:disabled) svg { color: var(--icon-hover); }
 .feed-head-actions .app-menu-trigger.open {
   background: var(--btn-bg-hover);
 }
+/* Compact-mode sizing is a layout transition (like the article list chips),
+   so it advances in the same frames as the slot's padding-top move. */
+.feed-head-actions .tool-btn,
+.feed-head-actions .app-menu-trigger,
+.win-titlebar-feed-actions .tool-btn,
+.win-titlebar-feed-actions .app-menu-trigger {
+  transition: background 0.16s ease, transform 0.12s ease,
+    width 0.26s cubic-bezier(0.25, 0.8, 0.25, 1),
+    height 0.26s cubic-bezier(0.25, 0.8, 0.25, 1),
+    border-radius 0.26s cubic-bezier(0.25, 0.8, 0.25, 1),
+    font-size 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
+}
 .feed-sync-btn:disabled { background: transparent; }
 
 /* Hover tooltip for icon-only buttons: a small bubble directly below the
@@ -645,13 +657,13 @@ button:hover:not(:disabled) svg { color: var(--icon-hover); }
   justify-content: flex-end;
   height: 100%;
   padding: 0 12px;
+  transition: padding-top 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 .feed-head-actions {
   display: flex;
   align-items: center;
   gap: 6px;
-  transition: transform 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
-  transform-origin: top right;
+  transition: gap 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 .article-pane { width: var(--article-width, 404px); }
 
@@ -914,6 +926,14 @@ body.splitter-idle .splitter { cursor: default !important; }
   width: 30px;
   padding: 0;
   justify-content: center;
+  transition: background 0.16s ease, transform 0.12s ease,
+    width 0.26s cubic-bezier(0.25, 0.8, 0.25, 1),
+    height 0.26s cubic-bezier(0.25, 0.8, 0.25, 1),
+    border-radius 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
+}
+.reading-actions svg {
+  transition: width 0.26s cubic-bezier(0.25, 0.8, 0.25, 1),
+    height 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 /* A starred article fills its star glyph with the current icon colour. */
 .tool-btn.reading-action.on svg.star-glyph { fill: currentColor; }
@@ -1256,10 +1276,12 @@ body.splitter-idle .splitter { cursor: default !important; }
   height: 30px;
   margin-top: 0;
   overflow: visible;
-  /* Movement uses margin-top (layout) rather than transform so it shares the
-     main-thread timeline with the header's padding/font-size collapse. */
+  /* Movement and sizing use layout properties (margin-top, width/height) so
+     they share the main-thread timeline with the header's padding/font-size
+     collapse instead of racing it from the compositor. */
   transition: margin-top 0.26s cubic-bezier(0.25, 0.8, 0.25, 1),
-    height 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
+    height 0.26s cubic-bezier(0.25, 0.8, 0.25, 1),
+    gap 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 /* Long titles take the whole left column; source/date sit above the actions. */
 .reading-head.wrapped h2 {
@@ -1860,13 +1882,13 @@ body.splitter-idle .splitter { cursor: default !important; }
   align-items: center;
   gap: 6px;
   cursor: default;
+  transition: padding-top 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 .win-titlebar-feed-actions-inner {
   display: flex;
   align-items: center;
   gap: 6px;
-  transition: transform 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
-  transform-origin: top right;
+  transition: gap 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 /* Flat controls in the Windows title bar: no background at rest, only a
    subtle fill while the pointer is over them. */
@@ -2006,6 +2028,9 @@ body.splitter-idle .splitter { cursor: default !important; }
   height: 17px;
   position: relative;
   top: 0.39px;
+  transition: width 0.26s cubic-bezier(0.25, 0.8, 0.25, 1),
+    height 0.26s cubic-bezier(0.25, 0.8, 0.25, 1),
+    top 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 
 /* ---------- compact (scrolled) headers ----------
@@ -2023,23 +2048,59 @@ body.splitter-idle .splitter { cursor: default !important; }
   --compact-head-height: 73px;
 }
 
-/* Feed pane: the two controls shrink to 60% and tuck up against the window top.
-   Move and scale share one transform so the whole motion runs as a single
-   compositor animation; animating the slot's padding-top alongside the scale
-   made the collapse read as two separate steps in the real window. */
+/* Feed pane: the two controls shrink to 80% on macOS and tuck up against the
+   window top. Both the move (slot padding-top) and the size (width/height/
+   svg/font-size) are layout transitions, the same kind the article list uses,
+   so they advance together and read as one natural motion. */
+.app-shell:not(.win-overlay) .feed-head.compact .feed-menu-slot {
+  padding-top: var(--compact-top);
+}
 .app-shell:not(.win-overlay) .feed-head.compact .feed-head-actions {
-  transform: translateY(calc(var(--compact-top) - 28.5px)) scale(0.6);
+  gap: 4.8px;
+}
+.app-shell:not(.win-overlay) .feed-head.compact .feed-head-actions .tool-btn,
+.app-shell:not(.win-overlay) .feed-head.compact .feed-head-actions .app-menu-trigger {
+  width: 24px;
+  height: 24px;
+  border-radius: 4.8px;
+}
+.app-shell:not(.win-overlay) .feed-head.compact .feed-head-actions .app-menu-trigger {
+  font-size: 12px;
+}
+.app-shell:not(.win-overlay) .feed-head.compact .feed-head-actions svg {
+  width: 13.6px;
+  height: 13.6px;
+  top: 0.31px;
 }
 .app-shell:not(.win-overlay) .feed-head.compact {
-  height: calc(var(--compact-top) * 2 + 18px);
+  height: calc(var(--compact-top) * 2 + 24px);
 }
 .app-shell:not(.win-overlay) .feed-pane:has(.feed-head.compact) > .scroll {
-  padding-top: calc(var(--compact-top) * 2 + 18px);
+  padding-top: calc(var(--compact-top) * 2 + 24px);
 }
 
-/* Windows: the feed controls live in the title bar; shrink them in place. */
+/* Windows: the feed controls live in the 30px title bar, which cannot fit a
+   24px button under the 10px top inset, so they shrink to 60% there. */
+.win-titlebar-feed-actions.compact {
+  align-items: flex-start;
+  padding-top: var(--compact-top);
+}
 .win-titlebar-feed-actions.compact .win-titlebar-feed-actions-inner {
-  transform: translateY(var(--compact-top)) scale(0.6);
+  gap: 3.6px;
+}
+.win-titlebar-feed-actions.compact .tool-btn,
+.win-titlebar-feed-actions.compact .app-menu-trigger {
+  width: 18px;
+  height: 18px;
+  border-radius: 3.6px;
+}
+.win-titlebar-feed-actions.compact .app-menu-trigger {
+  font-size: 9px;
+}
+.win-titlebar-feed-actions.compact svg {
+  width: 10.2px;
+  height: 10.2px;
+  top: 0.23px;
 }
 
 /* Article list header: icon/title/count shrink to 80% and align with the top
@@ -2121,5 +2182,17 @@ body.splitter-idle .splitter { cursor: default !important; }
   grid-row: 2;
   align-self: start;
   height: 0;
-  margin-top: calc(var(--reading-title-size, 19px) * -0.56 - 23px);
+  gap: 4.8px;
+  /* 24px buttons centred on the title line: 14px inset + half a 0.8-scale
+     title line box minus half the button, measured from the second row. */
+  margin-top: calc(var(--reading-title-size, 19px) * -0.56 - 20px);
+}
+.app-shell .reading-head.compact .reading-actions .tool-btn.reading-action {
+  width: 24px;
+  height: 24px;
+  border-radius: 4.8px;
+}
+.app-shell .reading-head.compact .reading-actions svg {
+  width: 12.8px;
+  height: 12.8px;
 }
