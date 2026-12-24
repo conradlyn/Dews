@@ -190,10 +190,19 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; }
 .feed-context-menu { min-width: 118px; }
 .feed-context-menu .app-menu-item.danger { color: var(--danger); }
 .feed-context-menu .app-menu-item.danger:hover { background: var(--icon-hover); color: #ffffff; }
+/* The confirmation chip wraps only its own text, not the whole menu item. */
 .feed-context-menu .app-menu-item.danger.confirming,
 .feed-context-menu .app-menu-item.danger.confirming:hover {
+  background: transparent;
+  color: var(--danger);
+}
+.feed-context-menu .app-menu-item.danger.confirming .app-menu-name {
+  display: inline-block;
   background: var(--danger);
   color: #ffffff;
+  border-radius: 4px;
+  padding: 1px 6px;
+  margin-left: -6px;
 }
 
 .feed-sync-btn {
@@ -983,23 +992,23 @@ body.splitter-idle .splitter { cursor: default !important; }
 }
 .feed-row:hover .remove { visibility: visible; }
 .feed-row .remove:hover { background: var(--danger); color: #ffffff; }
-/* Inline delete confirmation covers the row title with a right-aligned prompt. */
-.feed-row.confirm-delete { position: relative; }
+/* Inline delete confirmation: a compact red chip that only wraps the
+   prompt text and stays flush to the right edge, so it never hides the title. */
 .feed-row.confirm-delete .remove {
-  position: absolute;
-  inset: 0;
+  position: static;
   visibility: visible;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: flex-end;
+  flex: 0 0 auto;
   background: var(--danger);
   color: #ffffff;
-  border-radius: 0;
+  border-radius: 5px;
   font-size: 12px;
   font-weight: 600;
   line-height: 1.35;
-  padding: 0 12px;
-  z-index: 2;
+  padding: 1px 6px;
+  white-space: nowrap;
 }
 .feed-row.confirm-delete .remove:hover { background: var(--danger); color: #ffffff; }
 .feed-row.nested { padding-left: 28px; }

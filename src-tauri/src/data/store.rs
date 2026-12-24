@@ -10,7 +10,7 @@
 
 use crate::data::model::{
     Account, AccountKind, AppData, AppSettings, Article, Feed, FeedGroup, PendingMark,
-    PendingFeedEdit, PendingSubscription,
+    PendingFeedEdit, PendingSubscription, PendingUnsubscribe,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
@@ -54,6 +54,7 @@ struct DataMeta<'a> {
     pending_marks: &'a [PendingMark],
     pending_subscriptions: &'a [PendingSubscription],
     pending_feed_edits: &'a [PendingFeedEdit],
+    pending_unsubscribes: &'a [PendingUnsubscribe],
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -422,6 +423,7 @@ impl JsonAppStore {
             pending_marks: &data.pending_marks,
             pending_subscriptions: &data.pending_subscriptions,
             pending_feed_edits: &data.pending_feed_edits,
+            pending_unsubscribes: &data.pending_unsubscribes,
         };
         atomic_write(&self.path, |w| serde_json::to_writer(w, &view).map_err(Into::into))
     }

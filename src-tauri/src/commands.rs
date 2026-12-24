@@ -8,7 +8,7 @@ use crate::data::html;
 use crate::data::images;
 use crate::data::model::{
     Account, AccountKind, AppData, AppSettings, Article, Feed, FeedGroup, FilterRule,
-    PendingFeedEdit, PendingMark, PendingSubscription, new_id,
+    PendingFeedEdit, PendingMark, PendingSubscription, PendingUnsubscribe, new_id,
 };
 use crate::data::opml;
 use crate::data::rss::{self, ParsedFeed};
@@ -966,6 +966,98 @@ fn pending_subscription_ids(data: &AppData, account_id: i32) -> HashSet<String> 
         .collect()
 }
 
+/// Push queued remote unsubscribes. The entry leaves the queue before the
+/// request, so a slow server cannot start a second attempt, and it goes back
+/// into the queue when the call fails.
+async fn flush_pending_unsubscribes_for_account(
+    state: &AppState,
+    account: &Account,
+) -> Result<(), String> {
+    if account.kind == AccountKind::Local || !state.remote_ready(account.id) {
+        return Ok(());
+    }
+    let pending: Vec<PendingUnsubscribe> = {
+        let data = state.lock()?;
+        data.pending_unsubscribes
+            .iter()
+            .filter(|p| p.account_id == account.id)
+            .cloned()
+            .collect()
+    };
+    if pending.is_empty() {
+        return Ok(());
+    }
+
+    let outcome: Result<(), String> = async {
+        let mut client =
+            GoogleReaderClient::with_timeout(account.clone(), Duration::from_secs(12))?;
+        let mut errors: Vec<String> = Vec::new();
+        for item in pending {
+            {
+                let mut data = state.lock()?;
+                data.pending_unsubscribes.retain(|p| {
+                    !(p.account_id == item.account_id && p.stream_id == item.stream_id)
+                });
+                state.persist(&data)?;
+            }
+            if let Err(e) = client.unsubscribe(&item.stream_id).await {
+                {
+                    let mut data = state.lock()?;
+                    let known = data.pending_unsubscribes.iter().any(|p| {
+                        p.account_id == item.account_id && p.stream_id == item.stream_id
+                    });
+                    if !known {
+                        data.pending_unsubscribes.push(item.clone());
+                    }
+                    state.persist(&data)?;
+                }
+                errors.push(format!("退订 {} 失败：{e}", item.feed_title));
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("；"))
+        }
+    }
+    .await;
+
+    match outcome {
+        Ok(()) => {
+            state.note_remote_success(account.id);
+            Ok(())
+        }
+        Err(e) => {
+            state.note_remote_failure(account.id);
+            Err(e)
+        }
+    }
+}
+
+/// Background pump for the remote write queue. Read/star marks and remote
+/// unsubscribes are pushed here, so the UI applies every change locally and
+/// returns immediately instead of waiting for the server round-trip.
+pub async fn pump_remote_queue(state: &AppState) {
+    let accounts: Vec<Account> = {
+        let data = match state.lock() {
+            Ok(data) => data,
+            Err(_) => return,
+        };
+        data.accounts.clone()
+    };
+    for account in accounts {
+        if account.kind == AccountKind::Local {
+            continue;
+        }
+        if let Err(e) = flush_pending_for_account(state, &account).await {
+            eprintln!("后台推送阅读状态失败：{e}");
+        }
+        if let Err(e) = flush_pending_unsubscribes_for_account(state, &account).await {
+            eprintln!("后台推送退订失败：{e}");
+        }
+    }
+}
+
 /// Category label to write to a FreshRSS / Google Reader server. Local groups
 /// are private to the local account and must never be pushed remotely.
 fn category_label_for(
@@ -1256,7 +1348,7 @@ pub async fn mark_article(
     starred: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let (account, remote_id) = {
+    {
         let mut data = state.lock()?;
         // Copy scalar fields first so the mutable borrow of `article` ends
         // before we borrow `data.accounts` immutably below.
@@ -1274,27 +1366,19 @@ pub async fn mark_article(
             }
             (article.account_id, article.remote_id.clone())
         };
-        let account = data.accounts.iter().find(|a| a.id == account_id).cloned();
-        let is_remote = account
-            .as_ref()
-            .is_some_and(|a| a.kind != AccountKind::Local && !remote_id.is_empty());
+        let is_remote = data
+            .accounts
+            .iter()
+            .find(|a| a.id == account_id)
+            .is_some_and(|a| a.kind != AccountKind::Local)
+            && !remote_id.is_empty();
         if is_remote {
             queue_pending_mark(&mut data, &id, read, starred);
         }
         state.persist(&data)?;
-        (account, remote_id)
-    };
-
-    if let Some(account) = account {
-        if account.kind != AccountKind::Local && !remote_id.is_empty() {
-            // Best effort. A transport/auth failure must not undo the local
-            // click or raise a red toast on every star. The mark stays queued
-            // and is retried by the next sync (with a short cooldown).
-            if let Err(e) = flush_pending_for_account(&state, &account).await {
-                eprintln!("远程阅读状态暂时无法同步，已加入待同步队列：{e}");
-            }
-        }
     }
+    // The server copy is pushed by the background pump, so a click feels
+    // instant even when the remote is slow or unreachable.
     Ok(())
 }
 
@@ -1317,7 +1401,7 @@ pub async fn mark_articles_read(
         return Ok(MarkReadReport { marked: 0, pending: 0 });
     }
     let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
-    let (marked, account_ids, accounts) = {
+    let (marked, _account_ids, _accounts) = {
         let mut data = state.lock()?;
         let remote_accounts: HashMap<i32, AccountKind> = data
             .accounts
@@ -1351,15 +1435,8 @@ pub async fn mark_articles_read(
         (marked, account_ids, data.accounts.clone())
     };
 
-    // Best effort, with the same cooldown as a single star/read click.
-    for account_id in account_ids {
-        if let Some(account) = accounts.iter().find(|a| a.id == account_id) {
-            if let Err(e) = flush_pending_for_account(&state, account).await {
-                eprintln!("批量阅读状态暂时无法同步，已加入待同步队列：{e}");
-            }
-        }
-    }
-
+    // The queued marks are pushed by the background pump; the UI already
+    // shows the articles as read.
     let pending = {
         let data = state.lock()?;
         data.pending_marks
@@ -1679,8 +1756,20 @@ async fn sync_subscriptions_inner(state: &AppState) -> Result<SyncPlan, String> 
                     }
                 }
             }
+            // Subscriptions that were deleted locally but whose remote
+            // unsubscribe has not landed yet must not come back from the
+            // server list.
+            let pending_unsub: HashSet<String> = data
+                .pending_unsubscribes
+                .iter()
+                .filter(|p| p.account_id == account.id)
+                .map(|p| p.stream_id.clone())
+                .collect();
             // Update existing feeds in place, including their group assignment.
             for sub in &subscriptions {
+                if pending_unsub.contains(&sub.stream_id) {
+                    continue;
+                }
                 let id = format!("gr{}:{}", account.id, sub.stream_id);
                 let group_id = sub
                     .category_label
@@ -2367,8 +2456,11 @@ pub async fn add_feed(
     add_feed_inner(&url, group_id, &state).await
 }
 
+/// Remove a subscription. The local row disappears right away; the remote
+/// unsubscribe is queued and pushed by the background pump, so the UI never
+/// waits for the server round-trip.
 async fn remove_feed_inner(id: &str, state: &State<'_, AppState>) -> Result<(), String> {
-    let (account, remote_id) = {
+    {
         let mut data = state.lock()?;
         let feed = data
             .feeds
@@ -2381,18 +2473,21 @@ async fn remove_feed_inner(id: &str, state: &State<'_, AppState>) -> Result<(), 
             .find(|a| a.id == feed.account_id)
             .cloned();
         let remote_id = feed.remote_id.clone();
+        let title = feed.title.clone();
         data.feeds.retain(|f| f.id != id);
         data.articles.retain(|a| a.feed_id != id);
         data.pending_subscriptions.retain(|p| p.feed_id != id);
         data.pending_feed_edits.retain(|p| p.feed_id != id);
-        state.persist(&data)?;
-        (account, remote_id)
-    };
-    if let Some(account) = account {
-        if account.kind != AccountKind::Local && !remote_id.is_empty() {
-            let mut client = GoogleReaderClient::new(account)?;
-            client.unsubscribe(&remote_id).await?;
+        if let Some(account) = account {
+            if account.kind != AccountKind::Local && !remote_id.is_empty() {
+                data.pending_unsubscribes.push(PendingUnsubscribe {
+                    account_id: account.id,
+                    stream_id: remote_id,
+                    feed_title: title,
+                });
+            }
         }
+        state.persist(&data)?;
     }
     Ok(())
 }
@@ -2783,6 +2878,7 @@ pub fn delete_account(id: i32, state: State<'_, AppState>) -> Result<Vec<Account
         .retain(|p| p.account_id != id && !feed_ids.contains(&p.feed_id));
     data.pending_feed_edits
         .retain(|p| p.account_id != id && !feed_ids.contains(&p.feed_id));
+    data.pending_unsubscribes.retain(|p| p.account_id != id);
     if data.accounts.is_empty() {
         data.accounts.push(Account {
             id: 1,
@@ -3307,6 +3403,104 @@ mod tests {
         assert!(
             requests[unsubscribe].contains("s=feed%2F42"),
             "退订的必须是旧 stream id：{requests:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        server.join().ok();
+    }
+
+    #[tokio::test]
+    async fn queued_unsubscribe_is_pushed_and_cleared() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::thread;
+
+        let port = 18806u16;
+        let requests: std::sync::Arc<Mutex<Vec<String>>> =
+            std::sync::Arc::new(Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        let server = thread::spawn(move || {
+            let listener = TcpListener::bind(format!("127.0.0.1:{port}")).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
+                let mut stream = match listener.accept() {
+                    Ok((s, _)) => s,
+                    Err(_) => {
+                        thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                };
+                stream.set_nonblocking(false).ok();
+                let mut buf = vec![0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first = request.lines().next().unwrap_or("");
+                let path = first.split_whitespace().nth(1).unwrap_or("");
+                let body = request
+                    .split_once("\r\n\r\n")
+                    .map(|(_, b)| b.to_string())
+                    .unwrap_or_default();
+                seen.lock().unwrap().push(format!("{path}?{body}"));
+                let response = if path.ends_with("/accounts/ClientLogin") {
+                    "Auth=tester/A1B2C3\n".to_string()
+                } else if path.ends_with("/token") {
+                    "TOKEN123\n".to_string()
+                } else {
+                    "OK".to_string()
+                };
+                let http = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    response.len(),
+                    response
+                );
+                stream.write_all(http.as_bytes()).ok();
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("dews_unsub_{}", std::process::id()));
+        let store = JsonAppStore::new(Some(dir.join("data.json")));
+        let account = Account {
+            id: 5,
+            kind: AccountKind::FreshRSS,
+            name: "测试远端".to_string(),
+            endpoint: format!("http://127.0.0.1:{port}"),
+            username: "tester".to_string(),
+            password_protected: SecretProtector::protect(Some("api-pass")),
+            is_active: true,
+        };
+        let data = AppData {
+            accounts: vec![account.clone()],
+            pending_unsubscribes: vec![PendingUnsubscribe {
+                account_id: 5,
+                stream_id: "feed/42".to_string(),
+                feed_title: "待退订订阅".to_string(),
+            }],
+            ..AppData::default()
+        };
+        store.save(&data).unwrap();
+        let state = AppState {
+            store,
+            data: Mutex::new(data),
+            remote_backoff: Mutex::new(HashMap::new()),
+        };
+
+        flush_pending_unsubscribes_for_account(&state, &account)
+            .await
+            .expect("待退订队列应成功推送");
+
+        {
+            let stored = state.lock().unwrap();
+            assert!(stored.pending_unsubscribes.is_empty());
+        }
+        let requests = requests.lock().unwrap().clone();
+        assert!(
+            requests
+                .iter()
+                .any(|r| r.contains("ac=unsubscribe") && r.contains("s=feed%2F42")),
+            "必须以退订动作推送旧 stream id：{requests:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
         server.join().ok();

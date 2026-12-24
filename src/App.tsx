@@ -9,6 +9,8 @@ import { api } from "./api";
 import AppMenu from "./components/AppMenu";
 import ArticleList from "./components/ArticleList";
 import ArticleListHeader from "./components/ArticleListHeader";
+import ContextMenu from "./components/ContextMenu";
+import type { ContextMenuItem } from "./components/ContextMenu";
 import Icon from "./components/icons";
 import FeedEditDialog from "./components/FeedEditDialog";
 import type { FeedEditValue } from "./components/FeedEditDialog";
@@ -81,6 +83,11 @@ export default function App() {
   const [systemDark, setSystemDark] = useState(
     () => window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false,
   );
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    items: ContextMenuItem[];
+  } | null>(null);
 
   useEffect(() => {
     const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
@@ -481,6 +488,137 @@ export default function App() {
         : scope.type === "starred"
           ? "星标"
           : "";
+
+  // Context menus are drawn by the app: the webview menu only offers refresh,
+  // print and view-source, none of which belong in a reader. The feed pane
+  // keeps its own menu, the article list gets read/star/link actions and the
+  // reading pane forwards its own menu from inside the article iframe.
+  useEffect(() => {
+    const copyText = (text: string, message: string) => {
+      void navigator.clipboard
+        .writeText(text)
+        .then(() => notify(message))
+        .catch(() => notify("复制失败", true));
+    };
+    const onContextMenu = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      if (target.closest("input, textarea, [contenteditable='true']")) {
+        // Text fields keep the native menu so cut/copy/paste still work.
+        return;
+      }
+      event.preventDefault();
+      if (target.closest(".feed-row")) {
+        // The feed pane renders this menu itself.
+        setContextMenu(null);
+        return;
+      }
+      const row = target.closest<HTMLElement>(".article-row");
+      const articleId = row?.dataset.articleId;
+      if (articleId) {
+        const article = articleById.get(articleId);
+        if (!article) {
+          setContextMenu(null);
+          return;
+        }
+        const items: ContextMenuItem[] = [
+          {
+            key: "read",
+            label: article.is_read ? "标记为未读" : "标记为已读",
+            onSelect: () => {
+              // Optimistic: the row updates now, the server copy follows.
+              const next = !article.is_read;
+              setData((current) =>
+                current
+                  ? {
+                      ...current,
+                      articles: current.articles.map((a) =>
+                        a.id === article.id ? { ...a, is_read: next } : a,
+                      ),
+                    }
+                  : current,
+              );
+              void api.markArticle(article.id, next);
+            },
+          },
+          {
+            key: "star",
+            label: article.is_starred ? "取消收藏" : "收藏",
+            onSelect: () => {
+              const next = !article.is_starred;
+              setData((current) =>
+                current
+                  ? {
+                      ...current,
+                      articles: current.articles.map((a) =>
+                        a.id === article.id ? { ...a, is_starred: next } : a,
+                      ),
+                    }
+                  : current,
+              );
+              void api.markArticle(article.id, undefined, next);
+            },
+          },
+        ];
+        if (article.link) {
+          items.push({
+            key: "copy",
+            label: "复制链接地址",
+            onSelect: () => copyText(article.link ?? "", "链接已复制"),
+          });
+          items.push({
+            key: "open",
+            label: "在浏览器中打开",
+            onSelect: () => {
+              void api.openExternal(article.link ?? "");
+            },
+          });
+        }
+        setContextMenu({ x: event.clientX, y: event.clientY, items });
+        return;
+      }
+      setContextMenu(null);
+    };
+    const onMessage = (event: MessageEvent) => {
+      const payload = event.data as
+        | { type?: string; x?: number; y?: number; href?: string; selection?: string }
+        | null;
+      if (!payload || payload.type !== "dews://context-menu") return;
+      const items: ContextMenuItem[] = [];
+      if (payload.href) {
+        items.push({
+          key: "copy-link",
+          label: "复制链接地址",
+          onSelect: () => copyText(payload.href ?? "", "链接已复制"),
+        });
+        items.push({
+          key: "open-link",
+          label: "在浏览器中打开",
+          onSelect: () => {
+            void api.openExternal(payload.href ?? "");
+          },
+        });
+      }
+      if (payload.selection) {
+        items.push({
+          key: "copy-text",
+          label: "复制",
+          onSelect: () => copyText(payload.selection ?? "", "已复制"),
+        });
+      }
+      if (items.length === 0) {
+        setContextMenu(null);
+        return;
+      }
+      setContextMenu({ x: payload.x ?? 0, y: payload.y ?? 0, items });
+    };
+    document.addEventListener("contextmenu", onContextMenu);
+    window.addEventListener("message", onMessage);
+    return () => {
+      document.removeEventListener("contextmenu", onContextMenu);
+      window.removeEventListener("message", onMessage);
+    };
+  }, [articleById, notify]);
 
   // Render the article in an isolated iframe with Rust-injected reading CSS.
   // A request id guards against a slow earlier response overwriting the newly
@@ -1360,6 +1498,15 @@ export default function App() {
           isLocal={activeAccount?.kind === "Local"}
           onSave={(value) => saveFeedEdit(editingFeed, value)}
           onClose={() => setEditingFeed(null)}
+        />
+      )}
+
+      {contextMenu && (
+        <ContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          items={contextMenu.items}
+          onClose={() => setContextMenu(null)}
         />
       )}
 

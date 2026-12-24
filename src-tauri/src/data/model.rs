@@ -337,6 +337,17 @@ pub struct PendingFeedEdit {
     pub category_label: Option<String>,
 }
 
+/// A remote subscription that was deleted locally and still has to be removed
+/// from the server. The local row disappears immediately; the server call is
+/// retried in the background until it succeeds.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingUnsubscribe {
+    pub account_id: i32,
+    /// Server stream id (`feed/N`) of the removed subscription.
+    pub stream_id: String,
+    pub feed_title: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AppData {
     pub accounts: Vec<Account>,
@@ -350,6 +361,8 @@ pub struct AppData {
     pub pending_subscriptions: Vec<PendingSubscription>,
     #[serde(default)]
     pub pending_feed_edits: Vec<PendingFeedEdit>,
+    #[serde(default)]
+    pub pending_unsubscribes: Vec<PendingUnsubscribe>,
 }
 
 /// 32 hex chars, equivalent to C# Guid.NewGuid().ToString("N").

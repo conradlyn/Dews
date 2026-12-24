@@ -99,6 +99,7 @@ const ArticleRow = memo(function ArticleRow({
   return (
     <article
       className={`article-row${article.is_read ? " read" : ""}${selected ? " selected" : ""}${largeThumb ? " thumb-large" : ""}`}
+      data-article-id={article.id}
       style={
         {
           animationDelay: `${Math.min(index, 9) * 52}ms`,

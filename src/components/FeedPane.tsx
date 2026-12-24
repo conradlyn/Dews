@@ -57,6 +57,10 @@ function FeedPane({
   } | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null);
+  /**
+   * Inline delete confirmation. The first click turns the button into a red
+   * "确定删除？" chip; leaving the chip cancels it, a second click deletes.
+   */
   const [confirmRowDeleteId, setConfirmRowDeleteId] = useState<string | null>(null);
   const [confirmMenuDelete, setConfirmMenuDelete] = useState(false);
 
@@ -189,6 +193,10 @@ function FeedPane({
             setConfirmRowDeleteId(null);
             onRemoveFeed(feed.id);
           }}
+          onMouseLeave={() => {
+            // Leaving the chip cancels the pending deletion.
+            if (confirming) setConfirmRowDeleteId(null);
+          }}
         >
           {confirming ? "确定删除？" : "×"}
         </button>
@@ -210,6 +218,11 @@ function FeedPane({
           role="menu"
           style={{ left: menuPos?.left ?? contextMenu!.x, top: menuPos?.top ?? contextMenu!.y }}
           onMouseDown={(e) => e.stopPropagation()}
+          onMouseLeave={() => {
+            // Moving the pointer out of the menu dismisses it.
+            setContextMenu(null);
+            setConfirmMenuDelete(false);
+          }}
           onContextMenu={(e) => e.preventDefault()}
         >
           <button
@@ -235,6 +248,10 @@ function FeedPane({
               setContextMenu(null);
               setConfirmMenuDelete(false);
               onRemoveFeed(contextFeed.id);
+            }}
+            onMouseLeave={() => {
+              // Leaving the item cancels the pending deletion.
+              if (confirmMenuDelete) setConfirmMenuDelete(false);
             }}
           >
             <span className="app-menu-name">{confirmMenuDelete ? "确定删除？" : "删除"}</span>

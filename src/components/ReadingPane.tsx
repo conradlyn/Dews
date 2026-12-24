@@ -59,9 +59,30 @@ function ReadingPane({
         onScrolledChange(top > 1);
       };
       win.addEventListener("scroll", onScroll, { passive: true });
+      // The article body lives in its own document, so its context menu is
+      // captured here and handed to the app, which draws the real menu.
+      const onContextMenu = (event: MouseEvent) => {
+        event.preventDefault();
+        const node = event.target as HTMLElement | null;
+        const anchor = node?.closest?.("a") as HTMLAnchorElement | null;
+        const selection = doc.getSelection()?.toString().trim() ?? "";
+        const rect = frame.getBoundingClientRect();
+        window.parent.postMessage(
+          {
+            type: "dews://context-menu",
+            x: rect.left + event.clientX,
+            y: rect.top + event.clientY,
+            href: anchor?.href ?? "",
+            selection,
+          },
+          "*",
+        );
+      };
+      doc.addEventListener("contextmenu", onContextMenu);
       cleanupRef.current = () => {
         ro.disconnect();
         win.removeEventListener("scroll", onScroll);
+        doc.removeEventListener("contextmenu", onContextMenu);
       };
     } catch {
       // Cross-origin srcDoc: leave the header in its normal state.

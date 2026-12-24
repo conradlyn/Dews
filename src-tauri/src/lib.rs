@@ -3,6 +3,8 @@ pub mod commands;
 pub mod data;
 pub mod desktop;
 
+use tauri::Manager;
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -10,15 +12,26 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(commands::AppState::new())
-        .setup(|_app| {
+        .setup(|app| {
             // The tray exists only on Windows: macOS uses the Dock icon, which
             // is already the platform convention for a hidden window.
             #[cfg(target_os = "windows")]
             {
-                if let Err(e) = desktop::setup_tray(_app.handle()) {
+                if let Err(e) = desktop::setup_tray(app.handle()) {
                     eprintln!("创建系统托盘失败：{e}");
                 }
             }
+            // Push queued remote writes in the background: read/star marks and
+            // unsubscribes are applied locally right away and reach the server
+            // here, so the UI never waits for the network.
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    let state = handle.state::<commands::AppState>();
+                    commands::pump_remote_queue(state.inner()).await;
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
