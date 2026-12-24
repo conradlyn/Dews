@@ -10,6 +10,8 @@ import AppMenu from "./components/AppMenu";
 import ArticleList from "./components/ArticleList";
 import ArticleListHeader from "./components/ArticleListHeader";
 import Icon from "./components/icons";
+import FeedEditDialog from "./components/FeedEditDialog";
+import type { FeedEditValue } from "./components/FeedEditDialog";
 import FeedPane from "./components/FeedPane";
 import ReadingPane from "./components/ReadingPane";
 import SearchDialog from "./components/SearchDialog";
@@ -19,6 +21,7 @@ import type {
   AppData,
   AppSettings,
   Article,
+  Feed,
   FeedCheck,
   FeedSyncResult,
   Scope,
@@ -69,6 +72,7 @@ export default function App() {
   const [feedCheck, setFeedCheck] = useState<{ url: string; result: FeedCheck } | null>(null);
   const [checkingFeed, setCheckingFeed] = useState(false);
   const [confirmFeedId, setConfirmFeedId] = useState<string | null>(null);
+  const [editingFeed, setEditingFeed] = useState<Feed | null>(null);
   const [version, setVersion] = useState("");
   const [update, setUpdate] = useState<UpdateState>({ status: "idle" });
   const [searchOpen, setSearchOpen] = useState(false);
@@ -1004,7 +1008,7 @@ export default function App() {
   const removeFeed = async (id: string) => {
     if (confirmFeedId !== id) {
       setConfirmFeedId(id);
-      notify("再次点击删除按钮以确认删除该订阅源");
+      notify("再次点击删除以确认删除该订阅源");
       return;
     }
     setConfirmFeedId(null);
@@ -1015,6 +1019,28 @@ export default function App() {
       notify("订阅源已删除");
     } catch (e) {
       notify(String(e), true);
+    }
+  };
+
+  const saveFeedEdit = async (feed: Feed, value: FeedEditValue) => {
+    await api.updateFeed({
+      id: feed.id,
+      title: value.title,
+      url: value.url,
+      groupId: value.groupId,
+      website: value.website,
+    });
+    setEditingFeed(null);
+    await refresh();
+    notify("订阅源已更新");
+  };
+
+  const shareFeed = async (feed: Feed) => {
+    try {
+      await navigator.clipboard.writeText(feed.url);
+      notify("订阅地址已复制，可直接分享");
+    } catch {
+      notify(feed.url);
     }
   };
 
@@ -1102,6 +1128,8 @@ export default function App() {
           scope={scope}
           onScope={setScope}
           onRemoveFeed={(id) => void removeFeed(id)}
+          onEditFeed={setEditingFeed}
+          onShareFeed={(feed) => void shareFeed(feed)}
           menuSlot={isWindows ? undefined : feedMenu}
           syncSlot={isWindows ? undefined : feedSync}
         />
@@ -1233,6 +1261,15 @@ export default function App() {
             await api.setFeedGroup(feedId, groupId);
             await refresh();
           }}
+          onBatchMoveFeeds={async (ids, groupId) => {
+            await api.batchMoveFeeds(ids, groupId);
+            await refresh();
+          }}
+          onBatchDeleteFeeds={async (ids) => {
+            await api.batchDeleteFeeds(ids);
+            await refresh();
+          }}
+          onEditFeed={setEditingFeed}
           onImportOpml={(file) => void importOpml(file)}
           onExportOpml={() => void exportOpml()}
           version={version}
@@ -1320,6 +1357,16 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {editingFeed && (
+        <FeedEditDialog
+          feed={editingFeed}
+          groups={activeGroups}
+          isLocal={activeAccount?.kind === "Local"}
+          onSave={(value) => saveFeedEdit(editingFeed, value)}
+          onClose={() => setEditingFeed(null)}
+        />
       )}
 
       {toast && (

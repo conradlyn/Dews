@@ -187,6 +187,9 @@ html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; }
 .app-menu-badge { color: var(--danger); font-size: 11px; }
 /* Spacing instead of a rule: the UI keeps only the two vertical splitters. */
 .app-menu-divider { height: 0; margin: 6px 4px; }
+.feed-context-menu { min-width: 118px; }
+.feed-context-menu .app-menu-item.danger { color: var(--danger); }
+.feed-context-menu .app-menu-item.danger:hover { background: var(--icon-hover); color: #ffffff; }
 
 .feed-sync-btn {
   height: 28px;
@@ -1275,6 +1278,31 @@ body.splitter-idle .splitter { cursor: default !important; }
     0 16px 36px rgba(0, 0, 0, 0.55),
     0 32px 76px rgba(0, 0, 0, 0.45);
 }
+/* Subscription edit dialog floats above the settings dialog using the exact
+   same frosted frame and edge shadow. */
+.feed-edit-backdrop { z-index: 40; }
+.feed-edit-modal {
+  background: var(--settings-glass-bg);
+  border-color: var(--glass-border);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  backdrop-filter: blur(16px) saturate(160%);
+  box-shadow:
+    0 2px 6px rgba(0, 0, 0, 0.14),
+    0 14px 32px rgba(0, 0, 0, 0.26),
+    0 30px 70px rgba(0, 0, 0, 0.32);
+}
+.app-shell.dark .feed-edit-modal {
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.08),
+    0 2px 8px rgba(0, 0, 0, 0.35),
+    0 16px 36px rgba(0, 0, 0, 0.55),
+    0 32px 76px rgba(0, 0, 0, 0.45);
+}
+.feed-edit-modal .form-grid input:disabled,
+.feed-edit-modal .form-grid select:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
 .modal-head {
   padding: 14px 18px;
   font-weight: 650;
@@ -1453,6 +1481,68 @@ body.splitter-idle .splitter { cursor: default !important; }
 }
 .manage-row select { flex: 0 0 auto; width: 150px; }
 .manage-row .tool-btn.icon { padding: 0 8px; }
+/* Batch subscription manager inside the settings detail pane. */
+.feed-manager {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.feed-manager-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.feed-manager-bar input[type="text"] { flex: 1; min-width: 140px; }
+.feed-manager-bar select { flex: 0 0 auto; min-width: 140px; }
+.feed-manager-count { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.feed-manager-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.feed-manager-list {
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  overflow-y: auto;
+  max-height: 250px;
+  background: var(--bg);
+}
+.feed-manager-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.feed-manager-row:last-child { border-bottom: 0; }
+.feed-manager-row:hover { background: var(--btn-bg-hover); }
+.feed-manager-title {
+  flex: 0 1 190px;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--fg);
+  font-size: 12.5px;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.feed-manager-title:hover { color: var(--icon-hover); }
+.feed-manager-url {
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.feed-manager-row select { flex: 0 0 130px; width: 130px; }
+.feed-manager-row .tool-btn.icon { height: 26px; min-width: 26px; width: auto; padding: 0 7px; }
+.feed-manager-empty { padding: 18px; text-align: center; color: var(--muted); font-size: 12px; }
 .range-row { display: flex; align-items: center; gap: 10px; }
 .range-row input[type="range"] { flex: 1; min-width: 0; accent-color: var(--accent); }
 .range-row .range-num { flex: 0 0 auto; width: 64px; }

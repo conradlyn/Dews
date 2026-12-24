@@ -57,6 +57,24 @@ export const api = {
     invoke<string>("add_feed", { url, groupId }),
   checkFeed: (url: string) => invoke<FeedCheck>("check_feed", { url }),
   removeFeed: (id: string) => invoke<void>("remove_feed", { id }),
+  updateFeed: (args: {
+    id: string;
+    title?: string;
+    url?: string;
+    groupId?: string | null;
+    website?: string | null;
+  }) =>
+    invoke<void>("update_feed", {
+      id: args.id,
+      title: args.title ?? null,
+      url: args.url ?? null,
+      groupId: args.groupId === undefined ? null : args.groupId,
+      website: args.website === undefined ? null : args.website,
+    }),
+  batchMoveFeeds: (ids: string[], groupId: string | null) =>
+    invoke<number>("batch_move_feeds", { ids, groupId }),
+  batchDeleteFeeds: (ids: string[]) =>
+    invoke<number>("batch_delete_feeds", { ids }),
   createGroup: (name: string) => invoke<void>("create_group", { name }),
   renameGroup: (id: string, name: string) => invoke<void>("rename_group", { id, name }),
   reorderGroups: (ids: string[]) => invoke<void>("reorder_groups", { ids }),

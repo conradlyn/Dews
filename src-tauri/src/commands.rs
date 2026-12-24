@@ -2164,8 +2164,7 @@ pub async fn add_feed(
     add_feed_inner(&url, group_id, &state).await
 }
 
-#[tauri::command]
-pub async fn remove_feed(id: String, state: State<'_, AppState>) -> Result<(), String> {
+async fn remove_feed_inner(id: &str, state: &State<'_, AppState>) -> Result<(), String> {
     let (account, remote_id) = {
         let mut data = state.lock()?;
         let feed = data
@@ -2192,6 +2191,138 @@ pub async fn remove_feed(id: String, state: State<'_, AppState>) -> Result<(), S
         }
     }
     Ok(())
+}
+
+#[tauri::command]
+pub async fn remove_feed(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    remove_feed_inner(&id, &state).await
+}
+
+/// Edit a single subscription's title, URL, group or website. `None` means the
+/// field is left untouched; an empty `group_id` clears the assignment.
+#[tauri::command]
+pub fn update_feed(
+    id: String,
+    title: Option<String>,
+    url: Option<String>,
+    group_id: Option<String>,
+    website: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let mut data = state.lock()?;
+    let active_id = active_account_id(&data).ok_or_else(|| "没有可用的活动账户".to_string())?;
+    let pos = data
+        .feeds
+        .iter()
+        .position(|f| f.id == id && f.account_id == active_id)
+        .ok_or_else(|| "找不到该订阅源".to_string())?;
+    let is_local = data
+        .accounts
+        .iter()
+        .find(|a| a.id == active_id)
+        .is_some_and(|a| a.kind == AccountKind::Local);
+
+    if let Some(raw) = url.as_deref() {
+        if !is_local {
+            return Err("远程账户的订阅地址由服务器管理，不能在此修改。".to_string());
+        }
+        let trimmed = raw.trim();
+        if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+            return Err("订阅地址必须以 http:// 或 https:// 开头。".to_string());
+        }
+        if data.feeds.iter().any(|f| f.id != id && f.url == trimmed) {
+            return Err("已存在相同地址的订阅源。".to_string());
+        }
+    }
+    if let Some(raw) = title.as_deref() {
+        if raw.trim().is_empty() {
+            return Err("订阅源名称不能为空。".to_string());
+        }
+    }
+    let group = match group_id.as_deref().map(str::trim) {
+        Some("") | None => None,
+        Some(gid) => {
+            if !data.groups.iter().any(|g| g.id == gid && g.account_id == active_id) {
+                return Err("分组不存在。".to_string());
+            }
+            Some(gid.to_string())
+        }
+    };
+    // Remote accounts may still edit the cached title/group locally, but their
+    // URL is the server's stream_id and must never be rewritten.
+    let url = url.map(|u| u.trim().to_string());
+    let title = title.map(|t| t.trim().to_string());
+    let website = website.map(|w| {
+        let w = w.trim();
+        if w.is_empty() { None } else { Some(w.to_string()) }
+    });
+
+    let feed = &mut data.feeds[pos];
+    if let Some(t) = title {
+        feed.title = t;
+    }
+    if group_id.is_some() {
+        feed.group_id = group;
+    }
+    if let Some(w) = website {
+        feed.website = w;
+    }
+    if let Some(u) = url {
+        if feed.url != u {
+            // Re-fetch from the new address on the next sync.
+            feed.url = u;
+            feed.etag = None;
+            feed.last_modified = None;
+            feed.last_synced = None;
+            feed.failure_count = 0;
+        }
+    }
+    state.persist(&data)
+}
+
+/// Move several subscriptions into one category (or ungroup them).
+#[tauri::command]
+pub fn batch_move_feeds(
+    ids: Vec<String>,
+    group_id: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<usize, String> {
+    let mut data = state.lock()?;
+    let active_id = active_account_id(&data).ok_or_else(|| "没有可用的活动账户".to_string())?;
+    let gid = match group_id.as_deref().map(str::trim) {
+        Some("") | None => None,
+        Some(g) => {
+            if !data.groups.iter().any(|g_item| g_item.id == g && g_item.account_id == active_id) {
+                return Err("分组不存在。".to_string());
+            }
+            Some(g.to_string())
+        }
+    };
+    let mut changed = 0;
+    for feed in data.feeds.iter_mut() {
+        if ids.contains(&feed.id) && feed.account_id == active_id {
+            feed.group_id = gid.clone();
+            changed += 1;
+        }
+    }
+    if changed > 0 {
+        state.persist(&data)?;
+    }
+    Ok(changed)
+}
+
+/// Unsubscribe from several feeds, including remote unsubscribe calls.
+#[tauri::command]
+pub async fn batch_delete_feeds(
+    ids: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<usize, String> {
+    let mut deleted = 0;
+    for id in ids {
+        remove_feed_inner(&id, &state).await?;
+        deleted += 1;
+    }
+    Ok(deleted)
 }
 
 #[tauri::command]

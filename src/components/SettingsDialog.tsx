@@ -10,12 +10,13 @@ import type {
   UpdateState,
 } from "../types";
 
-type Category = "appearance" | "reading" | "filters" | "sync" | "data" | "about";
+type Category = "appearance" | "reading" | "filters" | "feeds" | "sync" | "data" | "about";
 
 const CATEGORIES: { id: Category; label: string }[] = [
   { id: "appearance", label: "外观与字体" },
   { id: "reading", label: "阅读" },
   { id: "filters", label: "过滤规则" },
+  { id: "feeds", label: "订阅管理" },
   { id: "sync", label: "账户与同步" },
   { id: "data", label: "导入与导出" },
   { id: "about", label: "关于" },
@@ -80,6 +81,9 @@ interface Props {
   onReorderGroups: (ids: string[]) => Promise<void>;
   onDeleteGroup: (id: string) => Promise<void>;
   onSetFeedGroup: (feedId: string, groupId: string | null) => Promise<void>;
+  onBatchMoveFeeds: (ids: string[], groupId: string | null) => Promise<void>;
+  onBatchDeleteFeeds: (ids: string[]) => Promise<void>;
+  onEditFeed: (feed: Feed) => void;
   onImportOpml: (file: File) => void;
   onExportOpml: () => void;
   version: string;
@@ -216,6 +220,9 @@ export default function SettingsDialog({
   onReorderGroups,
   onDeleteGroup,
   onSetFeedGroup,
+  onBatchMoveFeeds,
+  onBatchDeleteFeeds,
+  onEditFeed,
   onImportOpml,
   onExportOpml,
   version,
@@ -232,6 +239,11 @@ export default function SettingsDialog({
   const [draftNames, setDraftNames] = useState<Record<string, string>>({});
   const [applyingRules, setApplyingRules] = useState(false);
   const [confirmGroupId, setConfirmGroupId] = useState<string | null>(null);
+  const [feedQuery, setFeedQuery] = useState("");
+  const [selectedFeedIds, setSelectedFeedIds] = useState<Set<string>>(new Set());
+  const [batchGroupId, setBatchGroupId] = useState("");
+  const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
+  const [confirmFeedDeleteId, setConfirmFeedDeleteId] = useState<string | null>(null);
   const [pendingSettings, setPendingSettings] = useState<Partial<AppSettings> | null>(null);
   const themeMode = settings.theme_mode || (settings.dark_theme ? "dark" : "light");
 
@@ -303,10 +315,65 @@ export default function SettingsDialog({
     localAccountId === null
       ? []
       : groups.filter((g) => g.account_id === localAccountId);
-  const localFeeds =
-    localAccountId === null
-      ? []
-      : feeds.filter((f) => f.account_id === localAccountId);
+  // The subscription manager covers the active account (local or remote),
+  // matching what the feed pane shows. Group management stays local-only.
+  const activeAccountId = activeAccount?.id ?? null;
+  const activeGroups =
+    activeAccountId === null ? [] : groups.filter((g) => g.account_id === activeAccountId);
+  const activeFeeds =
+    activeAccountId === null ? [] : feeds.filter((f) => f.account_id === activeAccountId);
+  const visibleFeeds = activeFeeds.filter((f) => {
+    const q = feedQuery.trim().toLowerCase();
+    return !q || f.title.toLowerCase().includes(q) || f.url.toLowerCase().includes(q);
+  });
+  const selectedIds = activeFeeds.filter((f) => selectedFeedIds.has(f.id)).map((f) => f.id);
+  const allVisibleSelected =
+    visibleFeeds.length > 0 && visibleFeeds.every((f) => selectedFeedIds.has(f.id));
+
+  const toggleFeedSelection = (id: string) => {
+    setConfirmBatchDelete(false);
+    setSelectedFeedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+  const toggleAllVisible = () => {
+    setConfirmBatchDelete(false);
+    setSelectedFeedIds((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) visibleFeeds.forEach((f) => next.delete(f.id));
+      else visibleFeeds.forEach((f) => next.add(f.id));
+      return next;
+    });
+  };
+  const applyBatchMove = () => {
+    if (selectedIds.length === 0) return;
+    if (!batchGroupId) {
+      notify("请先选择目标分类", true);
+      return;
+    }
+    void runAction(async () => {
+      await onBatchMoveFeeds(selectedIds, batchGroupId === "__ungrouped__" ? null : batchGroupId);
+      setSelectedFeedIds(new Set());
+      notify(`已移动 ${selectedIds.length} 个订阅源`);
+    });
+  };
+  const applyBatchDelete = () => {
+    if (selectedIds.length === 0) return;
+    if (!confirmBatchDelete) {
+      setConfirmBatchDelete(true);
+      return;
+    }
+    const count = selectedIds.length;
+    void runAction(async () => {
+      await onBatchDeleteFeeds(selectedIds);
+      setSelectedFeedIds(new Set());
+      setConfirmBatchDelete(false);
+      notify(`已删除 ${count} 个订阅源`);
+    });
+  };
 
   const runAction = async (action: () => Promise<void>, success?: string) => {
     try {
@@ -795,6 +862,200 @@ export default function SettingsDialog({
                 </>
               )}
 
+              {category === "feeds" && (
+                <>
+                  <div className="group-title">批量管理订阅</div>
+                  <div className="span-all feed-manager">
+                    <div className="feed-manager-bar">
+                      <input
+                        type="text"
+                        className="grow"
+                        placeholder="搜索订阅源名称或地址…"
+                        value={feedQuery}
+                        onChange={(e) => setFeedQuery(e.target.value)}
+                      />
+                      <span className="feed-manager-count">
+                        已选 {selectedIds.length} / {activeFeeds.length}
+                      </span>
+                    </div>
+                    <div className="feed-manager-bar">
+                      <label className="feed-manager-check">
+                        <input
+                          type="checkbox"
+                          checked={allVisibleSelected}
+                          disabled={visibleFeeds.length === 0}
+                          onChange={toggleAllVisible}
+                        />
+                        全选
+                      </label>
+                      <select
+                        value={batchGroupId}
+                        disabled={!isLocal || selectedIds.length === 0}
+                        onChange={(e) => setBatchGroupId(e.target.value)}
+                      >
+                        <option value="">移动到分类…</option>
+                        <option value="__ungrouped__">未分组</option>
+                        {activeGroups.map((g) => (
+                          <option key={g.id} value={g.id}>{g.name}</option>
+                        ))}
+                      </select>
+                      <button
+                        className="tool-btn"
+                        disabled={!isLocal || selectedIds.length === 0}
+                        onClick={applyBatchMove}
+                      >
+                        移动
+                      </button>
+                      <button
+                        className="tool-btn"
+                        disabled={selectedIds.length === 0}
+                        onClick={applyBatchDelete}
+                      >
+                        {confirmBatchDelete ? "确认删除" : "批量删除"}
+                      </button>
+                    </div>
+                    <div className="feed-manager-list">
+                      {visibleFeeds.map((feed) => (
+                        <div className="feed-manager-row" key={feed.id}>
+                          <input
+                            type="checkbox"
+                            checked={selectedFeedIds.has(feed.id)}
+                            onChange={() => toggleFeedSelection(feed.id)}
+                          />
+                          <button
+                            className="feed-manager-title"
+                            title="点击编辑"
+                            onClick={() => onEditFeed(feed)}
+                          >
+                            {feed.title || "(无标题)"}
+                          </button>
+                          <span className="feed-manager-url" title={feed.url}>{feed.url}</span>
+                          <select
+                            value={feed.group_id ?? ""}
+                            disabled={!isLocal}
+                            onChange={(e) =>
+                              void runAction(() => onSetFeedGroup(feed.id, e.target.value || null))
+                            }
+                          >
+                            <option value="">未分组</option>
+                            {activeGroups.map((g) => (
+                              <option key={g.id} value={g.id}>{g.name}</option>
+                            ))}
+                          </select>
+                          <button
+                            className="tool-btn icon"
+                            title="编辑"
+                            onClick={() => onEditFeed(feed)}
+                          >
+                            ✎
+                          </button>
+                          <button
+                            className="tool-btn icon"
+                            title={confirmFeedDeleteId === feed.id ? "再次点击确认删除" : "删除"}
+                            onClick={() => {
+                              if (confirmFeedDeleteId !== feed.id) {
+                                setConfirmFeedDeleteId(feed.id);
+                                return;
+                              }
+                              setConfirmFeedDeleteId(null);
+                              void runAction(async () => {
+                                await onBatchDeleteFeeds([feed.id]);
+                                notify("订阅源已删除");
+                              });
+                            }}
+                          >
+                            {confirmFeedDeleteId === feed.id ? "确认" : "×"}
+                          </button>
+                        </div>
+                      ))}
+                      {visibleFeeds.length === 0 && (
+                        <div className="feed-manager-empty">
+                          {activeFeeds.length === 0 ? "当前账户暂无订阅源" : "没有匹配的订阅源"}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {isLocal && (
+                    <>
+                      <div className="group-title">分类管理</div>
+                      <label>新建分类</label>
+                      <div className="field-row">
+                        <input
+                          type="text"
+                          className="grow"
+                          placeholder="输入分类名称"
+                          value={newGroupName}
+                          onChange={(e) => setNewGroupName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") submitCreate();
+                          }}
+                        />
+                        <button className="tool-btn" onClick={submitCreate}>新建</button>
+                      </div>
+
+                      <label>分类顺序 / 重命名</label>
+                      <div className="field-row manage-list">
+                        {localGroups.map((group, i) => (
+                          <div className="manage-row" key={group.id}>
+                            <input
+                              type="text"
+                              className="grow"
+                              value={draftNames[group.id] ?? group.name}
+                              onChange={(e) =>
+                                setDraftNames((prev) => ({ ...prev, [group.id]: e.target.value }))
+                              }
+                              onBlur={() => commitRename(group)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") e.currentTarget.blur();
+                              }}
+                            />
+                            <button
+                              className="tool-btn icon"
+                              disabled={i === 0}
+                              title="上移"
+                              onClick={() => moveGroup(i, -1)}
+                            >↑</button>
+                            <button
+                              className="tool-btn icon"
+                              disabled={i === localGroups.length - 1}
+                              title="下移"
+                              onClick={() => moveGroup(i, 1)}
+                            >↓</button>
+                            <button
+                              className={
+                                confirmGroupId === group.id ? "tool-btn" : "tool-btn icon"
+                              }
+                              title={
+                                confirmGroupId === group.id ? "再次点击确认删除" : "删除分类"
+                              }
+                              onClick={() => {
+                                if (confirmGroupId === group.id) {
+                                  setConfirmGroupId(null);
+                                  void runAction(() => onDeleteGroup(group.id), "分类已删除");
+                                } else {
+                                  setConfirmGroupId(group.id);
+                                }
+                              }}
+                            >
+                              {confirmGroupId === group.id ? "确认删除" : "×"}
+                            </button>
+                          </div>
+                        ))}
+                        {localGroups.length === 0 && (
+                          <span style={{ color: "var(--muted)", fontSize: 12 }}>暂无分类</span>
+                        )}
+                      </div>
+                    </>
+                  )}
+                  {!isLocal && (
+                    <p className="about-hint span-all" style={{ margin: 0 }}>
+                      远程账户的分类由服务器管理；可在此批量删除，或编辑本地缓存的名称（下次同步会还原）。
+                    </p>
+                  )}
+                </>
+              )}
+
               {category === "sync" && (
                 <>
                   <div className="group-title">账户</div>
@@ -920,112 +1181,9 @@ export default function SettingsDialog({
                     value={settings.sync_interval_minutes}
                     onChange={(e) => onChange({ sync_interval_minutes: Number(e.target.value) })}
                   />
-                  {isLocal && (
-                    <>
-                      <div className="group-title">订阅源分组</div>
-                      <label>新建分组</label>
-                      <div className="field-row">
-                        <input
-                          type="text"
-                          className="grow"
-                          placeholder="输入分组名称"
-                          value={newGroupName}
-                          onChange={(e) => setNewGroupName(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") submitCreate();
-                          }}
-                        />
-                        <button className="tool-btn" onClick={submitCreate}>新建</button>
-                      </div>
-
-                      <label>分组顺序 / 重命名</label>
-                      <div className="field-row manage-list">
-                        {localGroups.map((group, i) => (
-                          <div className="manage-row" key={group.id}>
-                            <input
-                              type="text"
-                              className="grow"
-                              value={draftNames[group.id] ?? group.name}
-                              onChange={(e) =>
-                                setDraftNames((prev) => ({ ...prev, [group.id]: e.target.value }))
-                              }
-                              onBlur={() => commitRename(group)}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter") e.currentTarget.blur();
-                              }}
-                            />
-                            <button
-                              className="tool-btn icon"
-                              disabled={i === 0}
-                              title="上移"
-                              onClick={() => moveGroup(i, -1)}
-                            >
-                              ↑
-                            </button>
-                            <button
-                              className="tool-btn icon"
-                              disabled={i === localGroups.length - 1}
-                              title="下移"
-                              onClick={() => moveGroup(i, 1)}
-                            >
-                              ↓
-                            </button>
-                            <button
-                              className={
-                                confirmGroupId === group.id ? "tool-btn" : "tool-btn icon"
-                              }
-                              title={
-                                confirmGroupId === group.id ? "再次点击确认删除" : "删除分组"
-                              }
-                              onClick={() => {
-                                if (confirmGroupId === group.id) {
-                                  setConfirmGroupId(null);
-                                  void runAction(() => onDeleteGroup(group.id), "分组已删除");
-                                } else {
-                                  setConfirmGroupId(group.id);
-                                }
-                              }}
-                            >
-                              {confirmGroupId === group.id ? "确认删除" : "×"}
-                            </button>
-                          </div>
-                        ))}
-                        {localGroups.length === 0 && (
-                          <span style={{ color: "var(--muted)", fontSize: 12 }}>暂无分组</span>
-                        )}
-                      </div>
-
-                      <label>订阅源归属</label>
-                      <div className="field-row manage-list">
-                        {localFeeds.map((feed) => (
-                          <div className="manage-row" key={feed.id}>
-                            <span className="grow manage-feed-title" title={feed.url}>
-                              {feed.title || feed.url}
-                            </span>
-                            <select
-                              value={feed.group_id ?? ""}
-                              onChange={(e) =>
-                                void runAction(() => onSetFeedGroup(feed.id, e.target.value || null))
-                              }
-                            >
-                              <option value="">未分组</option>
-                              {localGroups.map((group) => (
-                                <option key={group.id} value={group.id}>{group.name}</option>
-                              ))}
-                            </select>
-                          </div>
-                        ))}
-                        {localFeeds.length === 0 && (
-                          <span style={{ color: "var(--muted)", fontSize: 12 }}>暂无本地订阅源</span>
-                        )}
-                      </div>
-                    </>
-                  )}
-                  {!isLocal && (
-                    <p className="about-hint span-all" style={{ margin: 0 }}>
-                      订阅源分组仅适用于本地账户；远程账户的分类由服务器管理。
-                    </p>
-                  )}
+                  <p className="about-hint span-all" style={{ margin: 0 }}>
+                    订阅源的分类、批量移动与编辑已移至「订阅管理」。
+                  </p>
                 </>
               )}
 

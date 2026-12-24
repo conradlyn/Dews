@@ -1,4 +1,5 @@
-import { memo, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { ReactNode } from "react";
 import { api } from "../api";
 import {
@@ -19,6 +20,8 @@ interface Props {
   scope: Scope;
   onScope: (scope: Scope) => void;
   onRemoveFeed: (id: string) => void;
+  onEditFeed: (feed: Feed) => void;
+  onShareFeed: (feed: Feed) => void;
   menuSlot?: ReactNode;
   syncSlot?: ReactNode;
 }
@@ -37,6 +40,8 @@ function FeedPane({
   scope,
   onScope,
   onRemoveFeed,
+  onEditFeed,
+  onShareFeed,
   menuSlot,
   syncSlot,
 }: Props) {
@@ -45,6 +50,35 @@ function FeedPane({
   const [failedIcons, setFailedIcons] = useState<Set<string>>(new Set());
   const [resolvedIcons, setResolvedIcons] = useState<Record<string, string>>({});
   const attemptedIcons = useRef<Set<string>>(new Set());
+  const [contextMenu, setContextMenu] = useState<{
+    feedId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
+    document.addEventListener("mousedown", close);
+    window.addEventListener("resize", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [contextMenu]);
+
+  useLayoutEffect(() => {
+    if (!contextMenu || !menuRef.current) return;
+    const el = menuRef.current;
+    const left = Math.max(8, Math.min(contextMenu.x, window.innerWidth - el.offsetWidth - 8));
+    const top = Math.max(8, Math.min(contextMenu.y, window.innerHeight - el.offsetHeight - 8));
+    setMenuPos({ left, top });
+  }, [contextMenu]);
 
   // FreshRSS subscription data often has no website field and feeds are
   // identified as "feed/2". Article links still carry the real site origin,
@@ -96,6 +130,12 @@ function FeedPane({
         key={feed.id}
         className={`feed-row${nested ? " nested" : ""}${sameScope(scope, { type: "feed", id: feed.id }) ? " selected" : ""}`}
         onClick={() => onScope({ type: "feed", id: feed.id })}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setMenuPos(null);
+          setContextMenu({ feedId: feed.id, x: e.clientX, y: e.clientY });
+        }}
         title={feed.url}
       >
         {showIcon ? (
@@ -148,7 +188,44 @@ function FeedPane({
     (f) => !f.group_id || !groups.some((g) => g.id === f.group_id),
   );
 
+  const contextFeed = contextMenu ? feeds.find((f) => f.id === contextMenu.feedId) ?? null : null;
+  const contextPopover = contextFeed
+    ? createPortal(
+        <div
+          ref={menuRef}
+          className="app-menu-popover feed-context-menu"
+          role="menu"
+          style={{ left: menuPos?.left ?? contextMenu!.x, top: menuPos?.top ?? contextMenu!.y }}
+          onMouseDown={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          <button
+            className="app-menu-item"
+            onClick={() => { setContextMenu(null); onEditFeed(contextFeed); }}
+          >
+            <span className="app-menu-name">编辑</span>
+          </button>
+          <button
+            className="app-menu-item"
+            onClick={() => { setContextMenu(null); onShareFeed(contextFeed); }}
+          >
+            <span className="app-menu-name">共享</span>
+          </button>
+          <div className="app-menu-divider" />
+          <button
+            className="app-menu-item danger"
+            onClick={() => { setContextMenu(null); onRemoveFeed(contextFeed.id); }}
+          >
+            <span className="app-menu-name">删除</span>
+          </button>
+        </div>,
+        document.querySelector(".app-shell") ?? document.body,
+      )
+    : null;
+
   return (
+    <>
+      {contextPopover}
     <aside
       className="feed-pane"
       style={{
@@ -168,7 +245,10 @@ function FeedPane({
       </div>
       <div
         className="scroll"
-        onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 1)}
+        onScroll={(event) => {
+          setScrolled(event.currentTarget.scrollTop > 1);
+          if (contextMenu) setContextMenu(null);
+        }}
       >
         <div
           className={`feed-row${sameScope(scope, { type: "all" }) ? " selected" : ""}`}
@@ -233,6 +313,7 @@ function FeedPane({
         )}
       </div>
     </aside>
+    </>
   );
 }
 
