@@ -1254,8 +1254,11 @@ body.splitter-idle .splitter { cursor: default !important; }
   gap: 6px;
   justify-content: flex-end;
   height: 30px;
+  margin-top: 0;
   overflow: visible;
-  transition: transform 0.26s cubic-bezier(0.25, 0.8, 0.25, 1),
+  /* Movement uses margin-top (layout) rather than transform so it shares the
+     main-thread timeline with the header's padding/font-size collapse. */
+  transition: margin-top 0.26s cubic-bezier(0.25, 0.8, 0.25, 1),
     height 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 /* Long titles take the whole left column; source/date sit above the actions. */
@@ -2118,5 +2121,5 @@ body.splitter-idle .splitter { cursor: default !important; }
   grid-row: 2;
   align-self: start;
   height: 0;
-  transform: translateY(calc(var(--reading-title-size, 19px) * -0.56 - 23px));
+  margin-top: calc(var(--reading-title-size, 19px) * -0.56 - 23px);
 }
