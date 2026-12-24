@@ -78,6 +78,7 @@ export default function App() {
   const [update, setUpdate] = useState<UpdateState>({ status: "idle" });
   const [searchOpen, setSearchOpen] = useState(false);
   const [isWindows, setIsWindows] = useState(false);
+  const [feedScrolled, setFeedScrolled] = useState(false);
   const [listScrolled, setListScrolled] = useState(false);
   const [readingScrolled, setReadingScrolled] = useState(false);
   const [systemDark, setSystemDark] = useState(
@@ -1250,7 +1251,7 @@ export default function App() {
 
   return (
     <div className={shellClass} style={workspaceStyle} ref={shellRef}>
-      {isWindows && <WindowsTitleBar feedActions={feedActions} />}
+      {isWindows && <WindowsTitleBar feedActions={feedActions} feedCompact={feedScrolled} />}
       <div className="workspace">
         <FeedPane
           feeds={accountFeeds}
@@ -1264,6 +1265,7 @@ export default function App() {
           onShareFeed={(feed) => void shareFeed(feed)}
           menuSlot={isWindows ? undefined : feedMenu}
           syncSlot={isWindows ? undefined : feedSync}
+          onScrolledChange={setFeedScrolled}
         />
         <div
           className={`splitter${dragging === "feed" ? " dragging" : ""}`}

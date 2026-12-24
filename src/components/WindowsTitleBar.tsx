@@ -5,6 +5,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 interface Props {
   /** Sync + menu controls moved up from the feed pane header on Windows. */
   feedActions?: ReactNode;
+  /** Feed pane is scrolled: shrink the two controls to 60% like macOS. */
+  feedCompact?: boolean;
 }
 
 /**
@@ -21,7 +23,7 @@ interface Props {
  * the same height as the window buttons. The hairlines line up with the
  * workspace splitters. macOS is untouched.
  */
-function WindowsTitleBar({ feedActions }: Props) {
+function WindowsTitleBar({ feedActions, feedCompact }: Props) {
   const [maximized, setMaximized] = useState(false);
 
   useEffect(() => {
@@ -63,7 +65,9 @@ function WindowsTitleBar({ feedActions }: Props) {
           <span className="win-titlebar-name">Dews</span>
         </div>
         {feedActions && (
-          <div className="win-titlebar-feed-actions">{feedActions}</div>
+          <div className={`win-titlebar-feed-actions${feedCompact ? " compact" : ""}`}>
+            <div className="win-titlebar-feed-actions-inner">{feedActions}</div>
+          </div>
         )}
       </div>
       {/* Two hairlines mirror the workspace splitters so the column divisions

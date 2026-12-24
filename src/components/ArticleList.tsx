@@ -214,7 +214,7 @@ function ArticleList({
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
-    onScrolledChange(el.scrollTop > 1);
+    onScrolledChange(el.scrollTop > 24);
     if (el.scrollTop + el.clientHeight >= el.scrollHeight - 600) {
       setLimit((prev) => Math.min(prev + PAGE_SIZE, articles.length));
     }

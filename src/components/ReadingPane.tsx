@@ -56,7 +56,7 @@ function ReadingPane({
       ro.observe(head);
       const onScroll = () => {
         const top = win.scrollY || doc.documentElement.scrollTop || doc.body!.scrollTop || 0;
-        onScrolledChange(top > 1);
+        onScrolledChange(top > 24);
       };
       win.addEventListener("scroll", onScroll, { passive: true });
       // The article body lives in its own document, so its context menu is

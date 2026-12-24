@@ -1,5 +1,5 @@
 import { memo, useLayoutEffect, useRef, useState } from "react";
-import type { RefObject } from "react";
+import type { CSSProperties, RefObject } from "react";
 import type { AppSettings, Article } from "../types";
 import Icon from "./icons";
 
@@ -78,7 +78,8 @@ function ReadingHeader({
     <div
       key={article?.id ?? "empty"}
       ref={containerRef}
-      className={`reading-head${wrapped ? " wrapped" : ""}${scrolled ? " frosted" : ""}`}
+      className={`reading-head${wrapped ? " wrapped" : ""}${scrolled ? " frosted compact" : ""}`}
+      style={{ "--reading-title-size": `${settings.reading_title_font_size}px` } as CSSProperties}
     >
       {article ? (
         <>
@@ -86,7 +87,6 @@ function ReadingHeader({
             ref={titleRef}
             style={{
               fontFamily: `"${settings.reading_title_font_family}", "Microsoft YaHei", sans-serif`,
-              fontSize: settings.reading_title_font_size,
               fontWeight: settings.reading_title_bold ? 800 : 400,
             }}
           >

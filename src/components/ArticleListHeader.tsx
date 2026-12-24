@@ -68,7 +68,7 @@ function ArticleListHeader({
   };
 
   return (
-    <div className={`pane-head${scrolled ? " frosted" : ""}`}>
+    <div className={`pane-head${scrolled ? " frosted compact" : ""}`}>
       <div className="pane-title">
         <span className="pane-title-label">
           {icon ? (

@@ -628,25 +628,31 @@ button:hover:not(:disabled) svg { color: var(--icon-hover); }
   z-index: 5;
   height: var(--feed-head-height);
   background: var(--feed-bg);
-  transition: background-color 0.22s ease;
+  transition: background-color 0.22s ease, height 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 .feed-head.frosted {
   background: var(--glass-bg);
   -webkit-backdrop-filter: blur(14px) saturate(160%);
   backdrop-filter: blur(14px) saturate(160%);
 }
-.feed-pane > .scroll { padding-top: var(--feed-head-height); }
+.feed-pane > .scroll {
+  padding-top: var(--feed-head-height);
+  transition: padding-top 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
+}
 .feed-menu-slot {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   height: 100%;
   padding: 0 12px;
+  transition: padding-top 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 .feed-head-actions {
   display: flex;
   align-items: center;
   gap: 6px;
+  transition: transform 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
+  transform-origin: top right;
 }
 .article-pane { width: var(--article-width, 404px); }
 
@@ -726,7 +732,8 @@ body.splitter-idle .splitter { cursor: default !important; }
   flex-direction: column;
   justify-content: center;
   background: var(--pane-bg);
-  transition: background-color 0.22s ease;
+  transition: background-color 0.22s ease, height 0.26s cubic-bezier(0.25, 0.8, 0.25, 1),
+    padding 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 .pane-head.frosted {
   background: var(--glass-bg);
@@ -740,11 +747,15 @@ body.splitter-idle .splitter { cursor: default !important; }
   justify-content: space-between;
   gap: 8px;
   font-weight: 650;
+  line-height: 1.2;
   margin-bottom: 12px;
+  transition: margin-bottom 0.26s cubic-bezier(0.25, 0.8, 0.25, 1),
+    gap 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 /* Scope name reads as the pane's heading, a step above the article rows. */
 .pane-title-text {
   font-size: 1.12em;
+  transition: font-size 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 
 .pane-title-label {
@@ -752,6 +763,7 @@ body.splitter-idle .splitter { cursor: default !important; }
   align-items: center;
   gap: 6px;
   min-width: 0;
+  transition: gap 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 .pane-title-text {
   overflow: hidden;
@@ -770,8 +782,17 @@ body.splitter-idle .splitter { cursor: default !important; }
   object-fit: contain;
   font-size: 13px;
   line-height: 1;
+  transition: width 0.26s cubic-bezier(0.25, 0.8, 0.25, 1),
+    height 0.26s cubic-bezier(0.25, 0.8, 0.25, 1),
+    flex-basis 0.26s cubic-bezier(0.25, 0.8, 0.25, 1),
+    font-size 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
-.pane-title small { color: var(--muted); font-weight: 400; flex: 0 0 auto; }
+.pane-title small {
+  color: var(--muted);
+  font-weight: 400;
+  flex: 0 0 auto;
+  transition: font-size 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
+}
 
 /* Feed actions sit above the list: the two buttons keep a fixed size while
    the search field grows so its right edge matches the list pane exactly. */
@@ -796,9 +817,19 @@ body.splitter-idle .splitter { cursor: default !important; }
   font-size: 11.5px;
 }
 
-.pane-actions { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.pane-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  transition: gap 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
+}
 
-.segmented { display: flex; gap: 4px; }
+.segmented {
+  display: flex;
+  gap: 4px;
+  transition: gap 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
+}
 .segmented button {
   border: 0;
   background: transparent;
@@ -838,7 +869,20 @@ body.splitter-idle .splitter { cursor: default !important; }
 .filter-chip:hover:not(:disabled) { background: var(--btn-bg-hover); color: var(--btn-fg); }
 .filter-chip:disabled { color: var(--btn-muted-fg); cursor: default; background: transparent; }
 /* Icon-only filter chips use a fixed square hit area like the reading actions. */
-.filter-chip.icon-only { width: 30px; height: 28px; padding: 0; justify-content: center; }
+.filter-chip.icon-only {
+  width: 30px;
+  height: 28px;
+  padding: 0;
+  justify-content: center;
+  transition: width 0.26s cubic-bezier(0.25, 0.8, 0.25, 1),
+    height 0.26s cubic-bezier(0.25, 0.8, 0.25, 1),
+    border-radius 0.26s cubic-bezier(0.25, 0.8, 0.25, 1),
+    background-color 0.16s ease, color 0.16s ease;
+}
+.filter-chip.icon-only svg {
+  transition: width 0.26s cubic-bezier(0.25, 0.8, 0.25, 1),
+    height 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
+}
 .mark-all-read { margin-left: auto; }
 .mark-all-read:disabled { color: var(--btn-muted-fg); }
 
@@ -1173,7 +1217,8 @@ body.splitter-idle .splitter { cursor: default !important; }
   column-gap: 14px;
   row-gap: 8px;
   background: var(--bg);
-  transition: background-color 0.22s ease;
+  transition: background-color 0.22s ease,
+    padding 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
   animation: pane-in 0.78s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 .reading-head.frosted {
@@ -1186,9 +1231,10 @@ body.splitter-idle .splitter { cursor: default !important; }
   grid-row: 1;
   margin: 0;
   min-width: 0;
-  font-size: 19px;
+  font-size: var(--reading-title-size, 19px);
   line-height: 1.4;
   overflow-wrap: anywhere;
+  transition: font-size 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 .reading-meta {
   grid-column: 1;
@@ -1198,6 +1244,7 @@ body.splitter-idle .splitter { cursor: default !important; }
   gap: 10px;
   color: var(--muted);
   font-size: 12px;
+  line-height: 1.4;
   flex-wrap: wrap;
   min-width: 0;
 }
@@ -1207,6 +1254,10 @@ body.splitter-idle .splitter { cursor: default !important; }
   display: flex;
   gap: 6px;
   justify-content: flex-end;
+  height: 30px;
+  overflow: visible;
+  transition: transform 0.26s cubic-bezier(0.25, 0.8, 0.25, 1),
+    height 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 /* Long titles take the whole left column; source/date sit above the actions. */
 .reading-head.wrapped h2 {
@@ -1807,6 +1858,14 @@ body.splitter-idle .splitter { cursor: default !important; }
   align-items: center;
   gap: 6px;
   cursor: default;
+  transition: padding-top 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
+}
+.win-titlebar-feed-actions-inner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  transition: transform 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
+  transform-origin: top right;
 }
 /* Flat controls in the Windows title bar: no background at rest, only a
    subtle fill while the pointer is over them. */
@@ -1930,7 +1989,9 @@ body.splitter-idle .splitter { cursor: default !important; }
   padding-top: 76px;
 }
 .app-shell:not(.win-overlay) .pane-head {
-  height: auto;
+  /* Definite height (same value as the auto content height) so the compact
+     transition can interpolate between the two states. */
+  height: calc(89px + 1.344em);
   padding-top: 35px;
   justify-content: flex-start;
 }
@@ -1944,4 +2005,124 @@ body.splitter-idle .splitter { cursor: default !important; }
   height: 17px;
   position: relative;
   top: 0.39px;
+}
+
+/* ---------- compact (scrolled) headers ----------
+   Scrolling any pane compresses its header: the top line moves up to the
+   window chrome line and the header gives its vertical space back to the
+   content. macOS keeps the top line on the traffic lights' band (slightly below
+   their top edge so the title stays readable); Windows has no traffic lights,
+   so it uses a slightly smaller symmetric inset. */
+.app-shell {
+  --compact-top: 10px;
+  --compact-head-height: 65px;
+}
+.app-shell:not(.win-overlay) {
+  --compact-top: 14px;
+  --compact-head-height: 73px;
+}
+
+/* Feed pane: the two controls shrink to 60% and tuck up against the window top. */
+.feed-head.compact .feed-menu-slot {
+  padding-top: var(--compact-top);
+}
+.feed-head.compact .feed-head-actions {
+  transform: scale(0.6);
+}
+.app-shell:not(.win-overlay) .feed-head.compact {
+  height: calc(var(--compact-top) * 2 + 18px);
+}
+.app-shell:not(.win-overlay) .feed-pane:has(.feed-head.compact) > .scroll {
+  padding-top: calc(var(--compact-top) * 2 + 18px);
+}
+
+/* Windows: the feed controls live in the title bar; shrink them in place. */
+.win-titlebar-feed-actions.compact {
+  align-items: flex-start;
+  padding-top: var(--compact-top);
+}
+.win-titlebar-feed-actions.compact .win-titlebar-feed-actions-inner {
+  transform: scale(0.6);
+}
+
+/* Article list header: icon/title/count shrink to 80% and align with the top
+   line; the four filter buttons shrink to 80% and sit above the bottom inset. */
+.app-shell .pane-head.compact {
+  height: var(--compact-head-height);
+  padding-top: var(--compact-top);
+  padding-bottom: var(--compact-top);
+  justify-content: flex-start;
+}
+.app-shell:not(.win-overlay) .pane-head.compact {
+  /* Mirrors the content height at 80% scale: insets + gap + title line box. */
+  height: calc(59px + 1.0752em);
+}
+.app-shell .pane-head.compact .pane-title {
+  margin-bottom: 8.6px;
+  gap: 6.4px;
+}
+.app-shell .pane-head.compact .pane-title-label {
+  gap: 4.8px;
+}
+.app-shell .pane-head.compact .pane-title-text {
+  font-size: 0.896em;
+}
+.app-shell .pane-head.compact .pane-title small {
+  font-size: 0.8em;
+}
+.app-shell .pane-head.compact .pane-favicon,
+.app-shell .pane-head.compact .pane-favicon-fallback {
+  width: 12.8px;
+  height: 12.8px;
+  flex-basis: 12.8px;
+}
+.app-shell .pane-head.compact .pane-favicon-fallback {
+  font-size: 10.4px;
+}
+.app-shell .pane-head.compact .pane-actions {
+  gap: 4.8px;
+}
+.app-shell .pane-head.compact .segmented {
+  gap: 3.2px;
+}
+.app-shell .pane-head.compact .filter-chip.icon-only {
+  width: 24px;
+  height: 22.4px;
+  border-radius: 4px;
+}
+.app-shell .pane-head.compact .filter-chip.icon-only svg {
+  width: 12.8px;
+  height: 12.8px;
+}
+
+/* Reading header: the title shrinks to 80% and moves to the top line; the
+   source/date row closes in below it and the three action buttons rise so
+   their centre line matches the title's centre line. */
+.app-shell .reading-head.compact {
+  min-height: 0;
+  padding-top: var(--compact-top);
+  padding-bottom: var(--compact-top);
+}
+.app-shell .reading-head.compact h2 {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  align-self: start;
+  font-size: calc(var(--reading-title-size, 19px) * 0.8);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.app-shell .reading-head.compact .reading-meta {
+  grid-column: 1;
+  grid-row: 2;
+  align-self: center;
+  justify-content: flex-start;
+  text-align: left;
+}
+.app-shell .reading-head.compact .reading-actions {
+  grid-column: 2;
+  grid-row: 2;
+  align-self: start;
+  height: 0;
+  transform: translateY(calc(var(--reading-title-size, 19px) * -0.56 - 23px));
 }

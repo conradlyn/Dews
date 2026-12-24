@@ -9,6 +9,9 @@ import {
 } from "../favicon";
 import type { AppSettings, Article, Feed, FeedGroup, Scope } from "../types";
 
+/** Scroll distance before headers switch to their compact (scrolled) state. */
+const SCROLL_THRESHOLD = 24;
+
 interface Props {
   /** Feeds of the active account only. */
   feeds: Feed[];
@@ -24,6 +27,7 @@ interface Props {
   onShareFeed: (feed: Feed) => void;
   menuSlot?: ReactNode;
   syncSlot?: ReactNode;
+  onScrolledChange?: (scrolled: boolean) => void;
 }
 
 function sameScope(a: Scope, b: Scope): boolean {
@@ -44,6 +48,7 @@ function FeedPane({
   onShareFeed,
   menuSlot,
   syncSlot,
+  onScrolledChange,
 }: Props) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [scrolled, setScrolled] = useState(false);
@@ -271,7 +276,7 @@ function FeedPane({
         fontSize: settings.feed_font_size,
       }}
     >
-      <div className={`feed-head${scrolled ? " frosted" : ""}`}>
+      <div className={`feed-head${scrolled ? " frosted compact" : ""}`}>
         <div className="feed-menu-slot" data-tauri-drag-region>
           {(menuSlot || syncSlot) && (
             <div className="feed-head-actions">
@@ -284,7 +289,9 @@ function FeedPane({
       <div
         className="scroll"
         onScroll={(event) => {
-          setScrolled(event.currentTarget.scrollTop > 1);
+          const next = event.currentTarget.scrollTop > SCROLL_THRESHOLD;
+          setScrolled(next);
+          onScrolledChange?.(next);
           if (contextMenu) setContextMenu(null);
           if (confirmRowDeleteId) setConfirmRowDeleteId(null);
         }}
