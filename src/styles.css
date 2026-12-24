@@ -645,7 +645,6 @@ button:hover:not(:disabled) svg { color: var(--icon-hover); }
   justify-content: flex-end;
   height: 100%;
   padding: 0 12px;
-  transition: padding-top 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 .feed-head-actions {
   display: flex;
@@ -1858,7 +1857,6 @@ body.splitter-idle .splitter { cursor: default !important; }
   align-items: center;
   gap: 6px;
   cursor: default;
-  transition: padding-top 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 .win-titlebar-feed-actions-inner {
   display: flex;
@@ -2022,12 +2020,12 @@ body.splitter-idle .splitter { cursor: default !important; }
   --compact-head-height: 73px;
 }
 
-/* Feed pane: the two controls shrink to 60% and tuck up against the window top. */
-.feed-head.compact .feed-menu-slot {
-  padding-top: var(--compact-top);
-}
-.feed-head.compact .feed-head-actions {
-  transform: scale(0.6);
+/* Feed pane: the two controls shrink to 60% and tuck up against the window top.
+   Move and scale share one transform so the whole motion runs as a single
+   compositor animation; animating the slot's padding-top alongside the scale
+   made the collapse read as two separate steps in the real window. */
+.app-shell:not(.win-overlay) .feed-head.compact .feed-head-actions {
+  transform: translateY(calc(var(--compact-top) - 28.5px)) scale(0.6);
 }
 .app-shell:not(.win-overlay) .feed-head.compact {
   height: calc(var(--compact-top) * 2 + 18px);
@@ -2037,12 +2035,8 @@ body.splitter-idle .splitter { cursor: default !important; }
 }
 
 /* Windows: the feed controls live in the title bar; shrink them in place. */
-.win-titlebar-feed-actions.compact {
-  align-items: flex-start;
-  padding-top: var(--compact-top);
-}
 .win-titlebar-feed-actions.compact .win-titlebar-feed-actions-inner {
-  transform: scale(0.6);
+  transform: translateY(var(--compact-top)) scale(0.6);
 }
 
 /* Article list header: icon/title/count shrink to 80% and align with the top
