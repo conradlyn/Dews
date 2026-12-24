@@ -8,7 +8,7 @@ use crate::data::html;
 use crate::data::images;
 use crate::data::model::{
     Account, AccountKind, AppData, AppSettings, Article, Feed, FeedGroup, FilterRule,
-    PendingMark, PendingSubscription, new_id,
+    PendingFeedEdit, PendingMark, PendingSubscription, new_id,
 };
 use crate::data::opml;
 use crate::data::rss::{self, ParsedFeed};
@@ -1072,6 +1072,183 @@ async fn flush_pending_subscriptions_for_account(
     }
 }
 
+/// Queue (or merge into) a pending edit for an existing remote subscription.
+fn queue_pending_feed_edit(
+    data: &mut AppData,
+    account: &Account,
+    feed_id: &str,
+    remote_id: &str,
+    title: Option<String>,
+    url: Option<String>,
+    category_label: Option<String>,
+) {
+    if account.kind == AccountKind::Local || remote_id.is_empty() {
+        return;
+    }
+    if title.is_none() && url.is_none() && category_label.is_none() {
+        return;
+    }
+    if let Some(existing) = data
+        .pending_feed_edits
+        .iter_mut()
+        .find(|p| p.feed_id == feed_id && p.account_id == account.id)
+    {
+        if title.is_some() {
+            existing.title = title;
+        }
+        if url.is_some() {
+            existing.url = url;
+        }
+        if category_label.is_some() {
+            existing.category_label = category_label;
+        }
+    } else {
+        data.pending_feed_edits.push(PendingFeedEdit {
+            feed_id: feed_id.to_string(),
+            account_id: account.id,
+            remote_id: remote_id.to_string(),
+            title,
+            url,
+            category_label,
+        });
+    }
+}
+
+/// Category label to push when the user explicitly changes a subscription's
+/// category. `Some("")` clears the assignment (FreshRSS default category).
+fn remote_category_for(
+    data: &AppData,
+    account: &Account,
+    group_id: Option<&str>,
+) -> Option<String> {
+    match group_id {
+        None => None,
+        Some("") => Some(String::new()),
+        Some(gid) => category_label_for(data, account, Some(gid)),
+    }
+}
+
+/// Push queued edits of existing remote subscriptions. Called before the
+/// subscription list is fetched so the server response immediately reflects
+/// the changes and does not overwrite them with stale values.
+async fn flush_pending_feed_edits_for_account(
+    state: &AppState,
+    account: &Account,
+) -> Result<(), String> {
+    if account.kind == AccountKind::Local || !state.remote_ready(account.id) {
+        return Ok(());
+    }
+    let pending: Vec<PendingFeedEdit> = {
+        let data = state.lock()?;
+        data.pending_feed_edits
+            .iter()
+            .filter(|p| p.account_id == account.id)
+            .cloned()
+            .collect()
+    };
+    if pending.is_empty() {
+        return Ok(());
+    }
+
+    let outcome: Result<(), String> = async {
+        let mut client =
+            GoogleReaderClient::with_timeout(account.clone(), Duration::from_secs(12))?;
+        let mut errors: Vec<String> = Vec::new();
+        for item in pending {
+            let one: Result<(), String> = async {
+                let feed = {
+                    let data = state.lock()?;
+                    data.feeds.iter().find(|f| f.id == item.feed_id).cloned()
+                };
+                let Some(feed) = feed else { return Ok(()); };
+                if feed.account_id != account.id {
+                    return Ok(());
+                }
+
+                // The GReader API cannot change a feed URL in place. Subscribe
+                // to the new address first (so a duplicate/invalid URL fails
+                // without deleting the old feed), then remove the old stream.
+                if let Some(new_url) = item.url.as_deref() {
+                    let new_url = new_url.trim();
+                    if !new_url.is_empty() && new_url != feed.url {
+                        let new_stream = client
+                            .subscribe(new_url)
+                            .await?
+                            .filter(|id| !id.is_empty())
+                            .ok_or_else(|| "服务器未返回新的订阅 ID".to_string())?;
+                        let title = item.title.as_deref().unwrap_or(feed.title.as_str());
+                        client
+                            .edit_subscription(
+                                &new_stream,
+                                Some(title),
+                                item.category_label.as_deref(),
+                            )
+                            .await?;
+                        // Point the local feed at the new stream before
+                        // unsubscribing: if the unsubscribe call fails, a retry
+                        // will not call quickadd again on an existing URL.
+                        {
+                            let mut data = state.lock()?;
+                            if let Some(f) = data.feeds.iter_mut().find(|f| f.id == item.feed_id) {
+                                f.remote_id = new_stream;
+                                f.url = new_url.to_string();
+                                f.etag = None;
+                                f.last_modified = None;
+                                f.last_synced = None;
+                                f.last_full_sync = None;
+                                f.failure_count = 0;
+                            }
+                            data.pending_feed_edits.retain(|p| {
+                                !(p.feed_id == item.feed_id && p.account_id == item.account_id)
+                            });
+                            state.persist(&data)?;
+                        }
+                        client.unsubscribe(&item.remote_id).await?;
+                        return Ok(());
+                    }
+                }
+
+                client
+                    .edit_subscription(
+                        &item.remote_id,
+                        item.title.as_deref(),
+                        item.category_label.as_deref(),
+                    )
+                    .await?;
+                let mut data = state.lock()?;
+                data.pending_feed_edits.retain(|p| {
+                    !(p.feed_id == item.feed_id && p.account_id == item.account_id)
+                });
+                state.persist(&data)
+            }
+            .await;
+            if let Err(e) = one {
+                errors.push(format!(
+                    "编辑 {} 失败：{e}",
+                    item.title.as_deref().unwrap_or(item.remote_id.as_str())
+                ));
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("；"))
+        }
+    }
+    .await;
+
+    match outcome {
+        Ok(()) => {
+            state.note_remote_success(account.id);
+            Ok(())
+        }
+        Err(e) => {
+            state.note_remote_failure(account.id);
+            Err(e)
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn mark_article(
     id: String,
@@ -1458,6 +1635,9 @@ async fn sync_subscriptions_inner(state: &AppState) -> Result<SyncPlan, String> 
         if let Err(e) = flush_pending_subscriptions_for_account(state, &account).await {
             plan.errors.push(format!("{}：待推送订阅失败：{e}", account.name));
         }
+        if let Err(e) = flush_pending_feed_edits_for_account(state, &account).await {
+            plan.errors.push(format!("{}：待推送订阅修改失败：{e}", account.name));
+        }
         // Push any locally queued read/star changes. If the remote is
         // unavailable, report it once here instead of on every article click.
         if let Err(e) = flush_pending_for_account(state, &account).await {
@@ -1524,7 +1704,11 @@ async fn sync_subscriptions_inner(state: &AppState) -> Result<SyncPlan, String> 
                 if let Some(pos) = existing {
                     let feed = &mut data.feeds[pos];
                     feed.title = sub.title.clone();
-                    feed.url = sub.stream_id.clone();
+                    feed.url = if sub.feed_url.is_empty() {
+                        sub.stream_id.clone()
+                    } else {
+                        sub.feed_url.clone()
+                    };
                     feed.remote_id = sub.stream_id.clone();
                     feed.website = website;
                     feed.group_id = group_id;
@@ -1538,7 +1722,11 @@ async fn sync_subscriptions_inner(state: &AppState) -> Result<SyncPlan, String> 
                         account_id: account.id,
                         remote_id: sub.stream_id.clone(),
                         title: sub.title.clone(),
-                        url: sub.stream_id.clone(),
+                        url: if sub.feed_url.is_empty() {
+                            sub.stream_id.clone()
+                        } else {
+                            sub.feed_url.clone()
+                        },
                         website,
                         group_id,
                         // First discovery: no article pass has run yet. A full
@@ -2140,18 +2328,33 @@ pub fn set_feed_group(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let mut data = state.lock()?;
-    let account_id = active_local_account_id(&data)?;
+    let active_id = active_account_id(&data).ok_or_else(|| "没有可用的活动账户".to_string())?;
+    let account = data
+        .accounts
+        .iter()
+        .find(|a| a.id == active_id)
+        .cloned()
+        .ok_or_else(|| "没有可用的活动账户".to_string())?;
     if let Some(ref gid) = group_id {
-        if !data.groups.iter().any(|g| g.id == *gid && g.account_id == account_id) {
+        if !data.groups.iter().any(|g| g.id == *gid && g.account_id == active_id) {
             return Err("分组不存在。".to_string());
         }
     }
-    let feed = data
-        .feeds
-        .iter_mut()
-        .find(|f| f.id == feed_id && f.account_id == account_id)
-        .ok_or_else(|| "找不到该订阅源。".to_string())?;
-    feed.group_id = group_id;
+    let remote_id = {
+        let feed = data
+            .feeds
+            .iter_mut()
+            .find(|f| f.id == feed_id && f.account_id == active_id)
+            .ok_or_else(|| "找不到该订阅源。".to_string())?;
+        feed.group_id = group_id.clone();
+        feed.remote_id.clone()
+    };
+    if account.kind != AccountKind::Local {
+        // `None` means "ungrouped" here (the UI sends null for 未分组), so map
+        // it to the empty label = FreshRSS default category.
+        let label = remote_category_for(&data, &account, Some(group_id.as_deref().unwrap_or("")));
+        queue_pending_feed_edit(&mut data, &account, &feed_id, &remote_id, None, None, label);
+    }
     state.persist(&data)
 }
 
@@ -2181,6 +2384,7 @@ async fn remove_feed_inner(id: &str, state: &State<'_, AppState>) -> Result<(), 
         data.feeds.retain(|f| f.id != id);
         data.articles.retain(|a| a.feed_id != id);
         data.pending_subscriptions.retain(|p| p.feed_id != id);
+        data.pending_feed_edits.retain(|p| p.feed_id != id);
         state.persist(&data)?;
         (account, remote_id)
     };
@@ -2199,9 +2403,10 @@ pub async fn remove_feed(id: String, state: State<'_, AppState>) -> Result<(), S
 }
 
 /// Edit a single subscription's title, URL, group or website. `None` means the
-/// field is left untouched; an empty `group_id` clears the assignment.
+/// field is left untouched; an empty `group_id` clears the assignment. Remote
+/// edits are queued and written to the server at the start of the next sync.
 #[tauri::command]
-pub fn update_feed(
+pub async fn update_feed(
     id: String,
     title: Option<String>,
     url: Option<String>,
@@ -2211,70 +2416,103 @@ pub fn update_feed(
 ) -> Result<(), String> {
     let mut data = state.lock()?;
     let active_id = active_account_id(&data).ok_or_else(|| "没有可用的活动账户".to_string())?;
+    let account = data
+        .accounts
+        .iter()
+        .find(|a| a.id == active_id)
+        .cloned()
+        .ok_or_else(|| "没有可用的活动账户".to_string())?;
     let pos = data
         .feeds
         .iter()
         .position(|f| f.id == id && f.account_id == active_id)
         .ok_or_else(|| "找不到该订阅源".to_string())?;
-    let is_local = data
-        .accounts
-        .iter()
-        .find(|a| a.id == active_id)
-        .is_some_and(|a| a.kind == AccountKind::Local);
 
-    if let Some(raw) = url.as_deref() {
-        if !is_local {
-            return Err("远程账户的订阅地址由服务器管理，不能在此修改。".to_string());
-        }
-        let trimmed = raw.trim();
-        if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+    let url = url.map(|u| u.trim().to_string());
+    if let Some(ref u) = url {
+        if !(u.starts_with("http://") || u.starts_with("https://")) {
             return Err("订阅地址必须以 http:// 或 https:// 开头。".to_string());
         }
-        if data.feeds.iter().any(|f| f.id != id && f.url == trimmed) {
+        if data.feeds.iter().any(|f| f.id != id && f.url == u.as_str()) {
             return Err("已存在相同地址的订阅源。".to_string());
         }
     }
-    if let Some(raw) = title.as_deref() {
-        if raw.trim().is_empty() {
+    let title = title.map(|t| t.trim().to_string());
+    if let Some(ref t) = title {
+        if t.is_empty() {
             return Err("订阅源名称不能为空。".to_string());
         }
     }
-    let group = match group_id.as_deref().map(str::trim) {
-        Some("") | None => None,
+    // None = untouched; Some(None) = clear; Some(Some(gid)) = move to group.
+    let group_update: Option<Option<String>> = match group_id.as_deref().map(str::trim) {
+        None => None,
+        Some("") => Some(None),
         Some(gid) => {
             if !data.groups.iter().any(|g| g.id == gid && g.account_id == active_id) {
                 return Err("分组不存在。".to_string());
             }
-            Some(gid.to_string())
+            Some(Some(gid.to_string()))
         }
     };
-    // Remote accounts may still edit the cached title/group locally, but their
-    // URL is the server's stream_id and must never be rewritten.
-    let url = url.map(|u| u.trim().to_string());
-    let title = title.map(|t| t.trim().to_string());
     let website = website.map(|w| {
         let w = w.trim();
         if w.is_empty() { None } else { Some(w.to_string()) }
     });
+    let old_url = data.feeds[pos].url.clone();
+    let url_changed = url.as_ref().filter(|u| u.as_str() != old_url).cloned();
 
-    let feed = &mut data.feeds[pos];
-    if let Some(t) = title {
-        feed.title = t;
-    }
-    if group_id.is_some() {
-        feed.group_id = group;
-    }
-    if let Some(w) = website {
-        feed.website = w;
-    }
-    if let Some(u) = url {
-        if feed.url != u {
+    let remote_id = {
+        let feed = &mut data.feeds[pos];
+        if let Some(ref t) = title {
+            feed.title = t.clone();
+        }
+        if let Some(ref g) = group_update {
+            feed.group_id = g.clone();
+        }
+        if let Some(ref w) = website {
+            feed.website = w.clone();
+        }
+        if let Some(ref u) = url_changed {
             // Re-fetch from the new address on the next sync.
-            feed.url = u;
+            feed.url = u.clone();
             feed.etag = None;
             feed.last_modified = None;
             feed.last_synced = None;
+            feed.last_full_sync = None;
             feed.failure_count = 0;
+        }
+        feed.remote_id.clone()
+    };
+
+    if account.kind != AccountKind::Local {
+        let label = group_update
+            .as_ref()
+            .and_then(|g| remote_category_for(&data, &account, g.as_deref()));
+        if remote_id.is_empty() {
+            // A locally added remote feed that has not been pushed yet: adjust
+            // its pending subscription instead of queueing an edit.
+            if let Some(p) = data
+                .pending_subscriptions
+                .iter_mut()
+                .find(|p| p.feed_id == id && p.account_id == active_id)
+            {
+                if let Some(ref u) = url_changed {
+                    p.url = u.clone();
+                }
+                if group_update.is_some() {
+                    p.category_label = label;
+                }
+            }
+        } else {
+            queue_pending_feed_edit(
+                &mut data,
+                &account,
+                &id,
+                &remote_id,
+                title,
+                url_changed,
+                label,
+            );
         }
     }
     state.persist(&data)
@@ -2289,6 +2527,12 @@ pub fn batch_move_feeds(
 ) -> Result<usize, String> {
     let mut data = state.lock()?;
     let active_id = active_account_id(&data).ok_or_else(|| "没有可用的活动账户".to_string())?;
+    let account = data
+        .accounts
+        .iter()
+        .find(|a| a.id == active_id)
+        .cloned()
+        .ok_or_else(|| "没有可用的活动账户".to_string())?;
     let gid = match group_id.as_deref().map(str::trim) {
         Some("") | None => None,
         Some(g) => {
@@ -2298,11 +2542,31 @@ pub fn batch_move_feeds(
             Some(g.to_string())
         }
     };
+    let targets: Vec<(String, String)> = data
+        .feeds
+        .iter()
+        .filter(|f| ids.contains(&f.id) && f.account_id == active_id)
+        .map(|f| (f.id.clone(), f.remote_id.clone()))
+        .collect();
     let mut changed = 0;
     for feed in data.feeds.iter_mut() {
         if ids.contains(&feed.id) && feed.account_id == active_id {
             feed.group_id = gid.clone();
             changed += 1;
+        }
+    }
+    if account.kind != AccountKind::Local {
+        let label = remote_category_for(&data, &account, Some(gid.as_deref().unwrap_or("")));
+        for (feed_id, remote_id) in targets {
+            queue_pending_feed_edit(
+                &mut data,
+                &account,
+                &feed_id,
+                &remote_id,
+                None,
+                None,
+                label.clone(),
+            );
         }
     }
     if changed > 0 {
@@ -2516,6 +2780,8 @@ pub fn delete_account(id: i32, state: State<'_, AppState>) -> Result<Vec<Account
     data.articles.retain(|a| a.account_id != id);
     data.groups.retain(|g| g.account_id != id);
     data.pending_subscriptions
+        .retain(|p| p.account_id != id && !feed_ids.contains(&p.feed_id));
+    data.pending_feed_edits
         .retain(|p| p.account_id != id && !feed_ids.contains(&p.feed_id));
     if data.accounts.is_empty() {
         data.accounts.push(Account {
@@ -2912,6 +3178,135 @@ mod tests {
                 .iter()
                 .any(|b| b.contains("a=user%2F-%2Flabel%2F%E7%A7%91%E6%8A%80")),
             "分类必须以 user/-/label/科技 写入远端：{bodies:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        server.join().ok();
+    }
+
+    #[tokio::test]
+    async fn flushing_feed_edit_replaces_url_by_resubscribe_then_unsubscribe() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::thread;
+
+        let port = 18805u16;
+        let requests: std::sync::Arc<Mutex<Vec<String>>> =
+            std::sync::Arc::new(Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        let server = thread::spawn(move || {
+            let listener = TcpListener::bind(format!("127.0.0.1:{port}")).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
+                let mut stream = match listener.accept() {
+                    Ok((s, _)) => s,
+                    Err(_) => {
+                        thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                };
+                stream.set_nonblocking(false).ok();
+                let mut buf = vec![0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first = request.lines().next().unwrap_or("");
+                let path = first.split_whitespace().nth(1).unwrap_or("");
+                let body = request
+                    .split_once("\r\n\r\n")
+                    .map(|(_, b)| b.to_string())
+                    .unwrap_or_default();
+                seen.lock().unwrap().push(format!("{path}?{body}"));
+                let response = if path.ends_with("/accounts/ClientLogin") {
+                    "Auth=tester/A1B2C3\n".to_string()
+                } else if path.ends_with("/token") {
+                    "TOKEN123\n".to_string()
+                } else if path.ends_with("/subscription/quickadd") {
+                    r#"{"streamId":"feed/88","numResults":1}"#.to_string()
+                } else {
+                    "OK".to_string()
+                };
+                let http = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    response.len(),
+                    response
+                );
+                stream.write_all(http.as_bytes()).ok();
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("dews_edit_sub_{}", std::process::id()));
+        let store = JsonAppStore::new(Some(dir.join("data.json")));
+        let account = Account {
+            id: 4,
+            kind: AccountKind::FreshRSS,
+            name: "测试远端".to_string(),
+            endpoint: format!("http://127.0.0.1:{port}"),
+            username: "tester".to_string(),
+            password_protected: SecretProtector::protect(Some("api-pass")),
+            is_active: true,
+        };
+        let data = AppData {
+            accounts: vec![account.clone()],
+            groups: vec![FeedGroup {
+                id: "gr4:科技".to_string(),
+                account_id: 4,
+                name: "科技".to_string(),
+            }],
+            feeds: vec![Feed {
+                id: "feed-1".to_string(),
+                account_id: 4,
+                remote_id: "feed/42".to_string(),
+                title: "旧名称".to_string(),
+                url: "https://example.com/old.xml".to_string(),
+                ..Feed::default()
+            }],
+            pending_feed_edits: vec![PendingFeedEdit {
+                feed_id: "feed-1".to_string(),
+                account_id: 4,
+                remote_id: "feed/42".to_string(),
+                title: Some("新名称".to_string()),
+                url: Some("https://example.com/new.xml".to_string()),
+                category_label: Some("科技".to_string()),
+            }],
+            ..AppData::default()
+        };
+        store.save(&data).unwrap();
+        let state = AppState {
+            store,
+            data: Mutex::new(data),
+            remote_backoff: Mutex::new(HashMap::new()),
+        };
+
+        flush_pending_feed_edits_for_account(&state, &account)
+            .await
+            .expect("待推送订阅修改应成功写入远端");
+
+        {
+            let stored = state.lock().unwrap();
+            assert!(stored.pending_feed_edits.is_empty());
+            assert_eq!(stored.feeds[0].remote_id, "feed/88");
+            assert_eq!(stored.feeds[0].url, "https://example.com/new.xml");
+        }
+        let requests = requests.lock().unwrap().clone();
+        let quickadd = requests
+            .iter()
+            .position(|r| r.contains("/subscription/quickadd"))
+            .expect("应先按新地址订阅");
+        let edit = requests
+            .iter()
+            .position(|r| r.contains("/subscription/edit") && r.contains("ac=edit"))
+            .expect("应在新订阅上应用名称与分类");
+        let unsubscribe = requests
+            .iter()
+            .position(|r| r.contains("/subscription/edit") && r.contains("ac=unsubscribe"))
+            .expect("应退订旧订阅");
+        assert!(quickadd < edit && edit < unsubscribe, "顺序必须是先订后退：{requests:?}");
+        assert!(
+            requests[unsubscribe].contains("s=feed%2F42"),
+            "退订的必须是旧 stream id：{requests:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
         server.join().ok();

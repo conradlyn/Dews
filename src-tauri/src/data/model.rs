@@ -319,6 +319,24 @@ pub struct PendingSubscription {
     pub category_label: Option<String>,
 }
 
+/// An edit to an existing remote subscription that has not been written to the
+/// server yet. Pushed at the start of the next sync before the authoritative
+/// subscription list is fetched back. A URL change is applied by subscribing
+/// to the new address first and then unsubscribing the old stream id, because
+/// the Google Reader API has no in-place URL edit.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingFeedEdit {
+    pub feed_id: String,
+    pub account_id: i32,
+    /// Stream id (`feed/N`) of the subscription on the server when edited.
+    pub remote_id: String,
+    pub title: Option<String>,
+    pub url: Option<String>,
+    /// Some(label) moves to that label; Some("") moves to the default category;
+    /// None leaves the server-side category untouched.
+    pub category_label: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AppData {
     pub accounts: Vec<Account>,
@@ -330,6 +348,8 @@ pub struct AppData {
     pub pending_marks: Vec<PendingMark>,
     #[serde(default)]
     pub pending_subscriptions: Vec<PendingSubscription>,
+    #[serde(default)]
+    pub pending_feed_edits: Vec<PendingFeedEdit>,
 }
 
 /// 32 hex chars, equivalent to C# Guid.NewGuid().ToString("N").

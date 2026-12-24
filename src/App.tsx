@@ -71,7 +71,6 @@ export default function App() {
   const [feedGroupId, setFeedGroupId] = useState("");
   const [feedCheck, setFeedCheck] = useState<{ url: string; result: FeedCheck } | null>(null);
   const [checkingFeed, setCheckingFeed] = useState(false);
-  const [confirmFeedId, setConfirmFeedId] = useState<string | null>(null);
   const [editingFeed, setEditingFeed] = useState<Feed | null>(null);
   const [version, setVersion] = useState("");
   const [update, setUpdate] = useState<UpdateState>({ status: "idle" });
@@ -1006,12 +1005,6 @@ export default function App() {
   };
 
   const removeFeed = async (id: string) => {
-    if (confirmFeedId !== id) {
-      setConfirmFeedId(id);
-      notify("再次点击删除以确认删除该订阅源");
-      return;
-    }
-    setConfirmFeedId(null);
     try {
       await api.removeFeed(id);
       if (selected && selected.feed_id === id) setSelectedId(null);
@@ -1032,7 +1025,8 @@ export default function App() {
     });
     setEditingFeed(null);
     await refresh();
-    notify("订阅源已更新");
+    const remote = data?.accounts.some((a) => a.is_active && a.kind !== "Local");
+    notify(remote ? "订阅源已更新，将在下次同步时写入服务器" : "订阅源已更新");
   };
 
   const shareFeed = async (feed: Feed) => {

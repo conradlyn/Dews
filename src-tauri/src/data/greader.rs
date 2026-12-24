@@ -20,6 +20,8 @@ pub struct GReaderSubscription {
     pub stream_id: String,
     pub title: String,
     pub website: String,
+    /// Real feed URL reported by `subscription/list` (`url` / `feedUrl`).
+    pub feed_url: String,
     pub category_label: Option<String>,
 }
 
@@ -198,6 +200,10 @@ impl GoogleReaderClient {
                     // `feedUrl`) still carries a usable site origin.
                     website: json_str(item, "website")
                         .or_else(|| json_str(item, "htmlUrl"))
+                        .or_else(|| json_str(item, "feedUrl"))
+                        .unwrap_or("")
+                        .to_string(),
+                    feed_url: json_str(item, "url")
                         .or_else(|| json_str(item, "feedUrl"))
                         .unwrap_or("")
                         .to_string(),
@@ -480,6 +486,45 @@ impl GoogleReaderClient {
         let body = read_body(response, Some(&url)).await?;
         let doc: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
         Ok(json_str(&doc, "streamId").map(str::to_string))
+    }
+
+    /// Rename a subscription and/or move it to a server-side category.
+    /// FreshRSS's `subscription/edit` with `ac=edit` calls `renameFeed()` for
+    /// `t` and `moveFeed()` for `a`; an empty label maps to the default folder.
+    /// It cannot change the feed URL — that requires `subscribe` + `unsubscribe`.
+    pub async fn edit_subscription(
+        &mut self,
+        stream_id: &str,
+        title: Option<&str>,
+        category_label: Option<&str>,
+    ) -> Result<(), String> {
+        if title.is_none() && category_label.is_none() {
+            return Ok(());
+        }
+        let token = self.get_token().await?;
+        let mut fields = vec![
+            ("s", stream_id.to_string()),
+            ("ac", "edit".to_string()),
+            ("T", token),
+        ];
+        if let Some(title) = title.filter(|t| !t.trim().is_empty()) {
+            fields.push(("t", title.trim().to_string()));
+        }
+        if let Some(label) = category_label {
+            fields.push(("a", format!("user/-/label/{}", label.trim())));
+        }
+        let url = self.api("/subscription/edit")?;
+        let response = self
+            .apply_auth(self.http.post(&url).form(&fields))?
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !response.status().is_success() {
+            let status = response.status().as_u16();
+            let body = response.text().await.unwrap_or_default();
+            return Err(format!("更新远程订阅失败 ({status})：{}", shorten(&body)));
+        }
+        Ok(())
     }
 
     /// Assign a subscription to a server-side category (FreshRSS folder).

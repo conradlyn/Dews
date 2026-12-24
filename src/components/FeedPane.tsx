@@ -57,10 +57,15 @@ function FeedPane({
   } | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null);
+  const [confirmRowDeleteId, setConfirmRowDeleteId] = useState<string | null>(null);
+  const [confirmMenuDelete, setConfirmMenuDelete] = useState(false);
 
   useEffect(() => {
-    if (!contextMenu) return;
-    const close = () => setContextMenu(null);
+    if (!contextMenu) {
+      setConfirmMenuDelete(false);
+      return;
+    }
+    const close = () => { setContextMenu(null); setConfirmMenuDelete(false); };
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
     document.addEventListener("mousedown", close);
     window.addEventListener("resize", close);
@@ -125,15 +130,18 @@ function FeedPane({
     const count = unreadByFeed.get(feed.id) ?? 0;
     const icon = resolvedIcons[feed.id] ?? faviconFor(feed);
     const showIcon = !!icon && !failedIcons.has(feed.id);
+    const confirming = confirmRowDeleteId === feed.id;
     return (
       <div
         key={feed.id}
-        className={`feed-row${nested ? " nested" : ""}${sameScope(scope, { type: "feed", id: feed.id }) ? " selected" : ""}`}
+        className={`feed-row${nested ? " nested" : ""}${sameScope(scope, { type: "feed", id: feed.id }) ? " selected" : ""}${confirming ? " confirm-delete" : ""}`}
         onClick={() => onScope({ type: "feed", id: feed.id })}
         onContextMenu={(e) => {
           e.preventDefault();
           e.stopPropagation();
           setMenuPos(null);
+          setConfirmRowDeleteId(null);
+          setConfirmMenuDelete(false);
           setContextMenu({ feedId: feed.id, x: e.clientX, y: e.clientY });
         }}
         title={feed.url}
@@ -170,14 +178,19 @@ function FeedPane({
         {count > 0 && <span className="count">{count}</span>}
         {feed.failure_count > 0 && <span className="count" title="同步失败">⚠</span>}
         <button
-          className="remove"
-          title="删除此订阅源"
+          className={`remove${confirming ? " confirming" : ""}`}
+          title={confirming ? "再次点击确认删除" : "删除此订阅源"}
           onClick={(e) => {
             e.stopPropagation();
+            if (!confirming) {
+              setConfirmRowDeleteId(feed.id);
+              return;
+            }
+            setConfirmRowDeleteId(null);
             onRemoveFeed(feed.id);
           }}
         >
-          ×
+          {confirming ? "确定删除？" : "×"}
         </button>
       </div>
     );
@@ -213,10 +226,18 @@ function FeedPane({
           </button>
           <div className="app-menu-divider" />
           <button
-            className="app-menu-item danger"
-            onClick={() => { setContextMenu(null); onRemoveFeed(contextFeed.id); }}
+            className={`app-menu-item danger${confirmMenuDelete ? " confirming" : ""}`}
+            onClick={() => {
+              if (!confirmMenuDelete) {
+                setConfirmMenuDelete(true);
+                return;
+              }
+              setContextMenu(null);
+              setConfirmMenuDelete(false);
+              onRemoveFeed(contextFeed.id);
+            }}
           >
-            <span className="app-menu-name">删除</span>
+            <span className="app-menu-name">{confirmMenuDelete ? "确定删除？" : "删除"}</span>
           </button>
         </div>,
         document.querySelector(".app-shell") ?? document.body,
@@ -248,6 +269,7 @@ function FeedPane({
         onScroll={(event) => {
           setScrolled(event.currentTarget.scrollTop > 1);
           if (contextMenu) setContextMenu(null);
+          if (confirmRowDeleteId) setConfirmRowDeleteId(null);
         }}
       >
         <div

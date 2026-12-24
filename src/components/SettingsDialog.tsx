@@ -357,7 +357,7 @@ export default function SettingsDialog({
     void runAction(async () => {
       await onBatchMoveFeeds(selectedIds, batchGroupId === "__ungrouped__" ? null : batchGroupId);
       setSelectedFeedIds(new Set());
-      notify(`已移动 ${selectedIds.length} 个订阅源`);
+      notify(`已移动 ${selectedIds.length} 个订阅源${isLocal ? "" : "，将在下次同步时写入服务器"}`);
     });
   };
   const applyBatchDelete = () => {
@@ -890,7 +890,7 @@ export default function SettingsDialog({
                       </label>
                       <select
                         value={batchGroupId}
-                        disabled={!isLocal || selectedIds.length === 0}
+                        disabled={selectedIds.length === 0}
                         onChange={(e) => setBatchGroupId(e.target.value)}
                       >
                         <option value="">移动到分类…</option>
@@ -901,7 +901,7 @@ export default function SettingsDialog({
                       </select>
                       <button
                         className="tool-btn"
-                        disabled={!isLocal || selectedIds.length === 0}
+                        disabled={selectedIds.length === 0}
                         onClick={applyBatchMove}
                       >
                         移动
@@ -932,7 +932,6 @@ export default function SettingsDialog({
                           <span className="feed-manager-url" title={feed.url}>{feed.url}</span>
                           <select
                             value={feed.group_id ?? ""}
-                            disabled={!isLocal}
                             onChange={(e) =>
                               void runAction(() => onSetFeedGroup(feed.id, e.target.value || null))
                             }
@@ -1050,7 +1049,7 @@ export default function SettingsDialog({
                   )}
                   {!isLocal && (
                     <p className="about-hint span-all" style={{ margin: 0 }}>
-                      远程账户的分类由服务器管理；可在此批量删除，或编辑本地缓存的名称（下次同步会还原）。
+                      远程账户的修改将在下次同步时写入服务器；修改订阅地址会先按新地址重新订阅、再退订旧源，服务器上的历史文章与已读状态不会保留。
                     </p>
                   )}
                 </>

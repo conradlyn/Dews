@@ -37,7 +37,7 @@ export default function FeedEditDialog({ feed, groups, isLocal, onSave, onClose 
       setError("订阅源名称不能为空。");
       return;
     }
-    if (isLocal && !(address.startsWith("http://") || address.startsWith("https://"))) {
+    if (!(address.startsWith("http://") || address.startsWith("https://"))) {
       setError("订阅地址必须以 http:// 或 https:// 开头。");
       return;
     }
@@ -46,7 +46,7 @@ export default function FeedEditDialog({ feed, groups, isLocal, onSave, onClose 
     try {
       await onSave({
         title: name,
-        url: isLocal ? address : feed.url,
+        url: address,
         groupId,
         website: website.trim(),
       });
@@ -85,8 +85,6 @@ export default function FeedEditDialog({ feed, groups, isLocal, onSave, onClose 
               id="edit-feed-url"
               type="text"
               value={url}
-              disabled={!isLocal}
-              title={isLocal ? undefined : "远程账户的订阅地址由服务器管理"}
               onChange={(e) => setUrl(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter") void submit(); }}
             />
@@ -95,7 +93,6 @@ export default function FeedEditDialog({ feed, groups, isLocal, onSave, onClose 
             <select
               id="edit-feed-group"
               value={groupId}
-              disabled={!isLocal}
               onChange={(e) => setGroupId(e.target.value)}
             >
               <option value="">未分组</option>
@@ -116,7 +113,9 @@ export default function FeedEditDialog({ feed, groups, isLocal, onSave, onClose 
 
             {!isLocal && (
               <p className="about-hint span-all" style={{ margin: 0 }}>
-                远程账户的订阅地址与分类由服务器管理；名称和归类的本地修改会在下次同步时被覆盖。
+                {url.trim() !== feed.url
+                  ? "远程账户的修改将在下次同步时写入服务器；修改订阅地址会先按新地址重新订阅、再退订旧源，服务器上的历史文章与已读状态不会保留。"
+                  : "远程账户的修改将在下次同步时写入服务器。"}
               </p>
             )}
             {error && <p className="feed-check span-all" style={{ color: "var(--icon-hover)" }}>{error}</p>}
