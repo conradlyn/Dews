@@ -9,12 +9,18 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use url::Url;
 
 const MAX_IMAGES: usize = 40;
 const MAX_PER_IMAGE: usize = 8 * 1024 * 1024;
 const MAX_TOTAL: usize = 32 * 1024 * 1024;
+/// Bound concurrent image requests so a slow image host cannot saturate the
+/// connection pool and hold up the rest of an article's full-text fetch.
+const MAX_CONCURRENT_DOWNLOADS: usize = 6;
+/// Fallback request (no Referer) gets a shorter ceiling than the main one.
+const FALLBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
 
 fn img_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -195,18 +201,31 @@ async fn download_data_url(
     if budget.load(Ordering::Relaxed) >= MAX_TOTAL {
         return None;
     }
-    let response = client
-        .get(url)
-        .header(reqwest::header::REFERER, referer)
-        .header(
-            reqwest::header::ACCEPT,
-            "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
-        )
-        .send()
+    if let Some(data) = fetch_image(client, url, Some(referer), budget).await {
+        return Some(data);
+    }
+    // Some image hosts reject a third-party Referer (or require no Referer at
+    // all) even though they allow direct hotlinking. Retry once without it.
+    tokio::time::timeout(FALLBACK_TIMEOUT, fetch_image(client, url, None, budget))
         .await
-        .ok()?
-        .error_for_status()
-        .ok()?;
+        .ok()
+        .flatten()
+}
+
+async fn fetch_image(
+    client: &reqwest::Client,
+    url: &str,
+    referer: Option<&str>,
+    budget: &AtomicUsize,
+) -> Option<String> {
+    let mut request = client.get(url).header(
+        reqwest::header::ACCEPT,
+        "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
+    );
+    if let Some(referer) = referer {
+        request = request.header(reqwest::header::REFERER, referer);
+    }
+    let response = request.send().await.ok()?.error_for_status().ok()?;
     let mime_header = response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -216,10 +235,12 @@ async fn download_data_url(
     if bytes.is_empty() || bytes.len() > MAX_PER_IMAGE {
         return None;
     }
+    let mime = sniff_mime(&bytes, url, mime_header.as_deref())?;
+    // Only charge the budget once we know the payload is usable, so a failed
+    // first attempt with Referer does not eat into the no-Referer fallback.
     if budget.fetch_add(bytes.len(), Ordering::Relaxed) + bytes.len() > MAX_TOTAL {
         return None;
     }
-    let mime = sniff_mime(&bytes, url, mime_header.as_deref())?;
     let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
     Some(format!("data:{mime};base64,{encoded}"))
 }
@@ -252,6 +273,7 @@ pub async fn embed_images(client: &reqwest::Client, page_url: &str, html: &str) 
     }
 
     let budget = Arc::new(AtomicUsize::new(0));
+    let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS));
     let mut jobs = JoinSet::new();
     for (idx, tag) in tags.iter().take(MAX_IMAGES).enumerate() {
         let Some(url) = image_url(&tag.1, page_url) else {
@@ -260,7 +282,9 @@ pub async fn embed_images(client: &reqwest::Client, page_url: &str, html: &str) 
         let client = client.clone();
         let referer = page_url.to_string();
         let budget = budget.clone();
+        let permits = permits.clone();
         jobs.spawn(async move {
+            let _permit = permits.acquire_owned().await.ok();
             let data = download_data_url(&client, &url, &referer, &budget).await;
             (idx, data)
         });
@@ -363,6 +387,45 @@ mod tests {
         let out = embed_images(&reqwest::Client::new(), &page, &html).await;
         assert!(out.contains("data:image/png;base64,"), "got: {out}");
         assert!(out.contains("alt=\"p\""));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn falls_back_to_no_referer_when_host_rejects_referer() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let page = format!("http://127.0.0.1:{port}/post/1");
+        let server = tokio::spawn(async move {
+            let png = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4];
+            let mut buf = vec![0u8; 8192];
+            // First attempt carries the article Referer and is rejected.
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let n = socket.read(&mut buf).await.unwrap();
+            assert!(String::from_utf8_lossy(&buf[..n])
+                .to_ascii_lowercase()
+                .contains("referer: "));
+            socket
+                .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            // Fallback must omit the Referer header entirely.
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let n = socket.read(&mut buf).await.unwrap();
+            let request = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+            assert!(!request.contains("referer:"), "unexpected referer: {request}");
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                png.len()
+            );
+            socket.write_all(head.as_bytes()).await.unwrap();
+            socket.write_all(&png).await.unwrap();
+        });
+        let html = format!("<img src=\"http://127.0.0.1:{port}/pic.png\" alt=\"p\">");
+        let out = embed_images(&reqwest::Client::new(), &page, &html).await;
+        assert!(out.contains("data:image/png;base64,"), "got: {out}");
         server.await.unwrap();
     }
 

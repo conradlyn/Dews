@@ -12,16 +12,79 @@ use crate::data::model::{
 };
 use crate::data::opml;
 use crate::data::rss::{self, ParsedFeed};
-use crate::data::store::{JsonAppStore, SecretProtector};
+use crate::data::store::{ArticleContent, JsonAppStore, SecretProtector};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tauri::State;
 
+/// Bounded LRU of article bodies loaded on demand from `bodies/`. Keeps
+/// resident memory flat regardless of library size while making back-and-forth
+/// reading and searches over recent articles instantaneous.
+const BODY_CACHE_MAX_ENTRIES: usize = 24;
+const BODY_CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
+
+struct BodyCache {
+    /// Most-recently-used first.
+    order: Vec<String>,
+    entries: HashMap<String, (ArticleContent, usize)>,
+    bytes: usize,
+}
+
+impl BodyCache {
+    fn new() -> Self {
+        Self {
+            order: Vec::new(),
+            entries: HashMap::new(),
+            bytes: 0,
+        }
+    }
+
+    fn get(&mut self, id: &str) -> Option<ArticleContent> {
+        let (content, _) = self.entries.get(id)?;
+        let content = content.clone();
+        self.order.retain(|x| x != id);
+        self.order.insert(0, id.to_string());
+        Some(content)
+    }
+
+    fn insert(&mut self, id: &str, content: ArticleContent) {
+        let size = content
+            .summary_html
+            .as_ref()
+            .map_or(0, |s| s.len())
+            + content.content_html.as_ref().map_or(0, |s| s.len())
+            + content.content_text.as_ref().map_or(0, |s| s.len());
+        self.remove(id);
+        if size > BODY_CACHE_MAX_BYTES {
+            return;
+        }
+        self.entries.insert(id.to_string(), (content, size));
+        self.bytes += size;
+        self.order.insert(0, id.to_string());
+        while self.order.len() > BODY_CACHE_MAX_ENTRIES || self.bytes > BODY_CACHE_MAX_BYTES {
+            let Some(oldest) = self.order.pop() else {
+                break;
+            };
+            if let Some((_, bytes)) = self.entries.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(bytes);
+            }
+        }
+    }
+
+    fn remove(&mut self, id: &str) {
+        if let Some((_, bytes)) = self.entries.remove(id) {
+            self.bytes = self.bytes.saturating_sub(bytes);
+            self.order.retain(|x| x != id);
+        }
+    }
+}
+
 pub struct AppState {
     pub store: JsonAppStore,
     pub data: Mutex<AppData>,
+    body_cache: Mutex<BodyCache>,
     /// Accounts that recently failed a remote call are skipped briefly so a
     /// single unavailable server cannot stall every click with a 12s timeout.
     remote_backoff: Mutex<HashMap<i32, Instant>>,
@@ -34,7 +97,37 @@ impl AppState {
         Self {
             store,
             data: Mutex::new(data),
+            body_cache: Mutex::new(BodyCache::new()),
             remote_backoff: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Load one article's bodies via the LRU cache, hitting disk only on a miss.
+    pub fn body_for(&self, id: &str) -> Option<ArticleContent> {
+        if let Ok(mut cache) = self.body_cache.lock() {
+            if let Some(body) = cache.get(id) {
+                return Some(body);
+            }
+        }
+        let body = self.store.read_body(id)?;
+        if let Ok(mut cache) = self.body_cache.lock() {
+            cache.insert(id, body.clone());
+        }
+        Some(body)
+    }
+
+    pub fn save_body(&self, id: &str, body: &ArticleContent) -> Result<(), String> {
+        self.store.write_body(id, body)?;
+        if let Ok(mut cache) = self.body_cache.lock() {
+            cache.insert(id, body.clone());
+        }
+        Ok(())
+    }
+
+    pub fn delete_body(&self, id: &str) {
+        self.store.delete_body(id);
+        if let Ok(mut cache) = self.body_cache.lock() {
+            cache.remove(id);
         }
     }
 
@@ -279,10 +372,11 @@ fn compile_filter_rules(rules: &[FilterRule]) -> Vec<CompiledRule> {
         .collect()
 }
 
-fn rule_matches(article: &Article, re: &regex::Regex) -> bool {
+fn rule_matches(article: &Article, re: &regex::Regex, body: &ArticleContent) -> bool {
     re.is_match(&article.title)
         || article.snippet.as_deref().is_some_and(|s| re.is_match(s))
         || article.content_text.as_deref().is_some_and(|t| re.is_match(t))
+        || body.content_text.as_deref().is_some_and(|t| re.is_match(t))
 }
 
 /// Apply rules to a freshly ingested article. Returns whether a read / star
@@ -291,7 +385,7 @@ fn apply_rules_on_ingest(article: &mut Article, rules: &[CompiledRule]) -> (bool
     let mut matched_read = false;
     let mut matched_star = false;
     for rule in rules {
-        if !rule_matches(article, &rule.re) {
+        if !rule_matches(article, &rule.re, &ArticleContent::default()) {
             continue;
         }
         match rule.action {
@@ -321,19 +415,20 @@ pub fn apply_filter_rules(state: State<'_, AppState>) -> Result<usize, String> {
     let mut changed = 0usize;
     let mut to_queue: Vec<(String, bool, bool)> = Vec::new();
     for article in data.articles.iter_mut() {
+        let body = state.store.read_body(&article.id).unwrap_or_default();
         let hidden = rules
             .iter()
-            .any(|r| r.action == RuleAction::Hide && rule_matches(article, &r.re));
+            .any(|r| r.action == RuleAction::Hide && rule_matches(article, &r.re, &body));
         if article.is_archived != hidden {
             article.is_archived = hidden;
             changed += 1;
         }
         let read_hit = rules
             .iter()
-            .any(|r| r.action == RuleAction::Read && rule_matches(article, &r.re));
+            .any(|r| r.action == RuleAction::Read && rule_matches(article, &r.re, &body));
         let star_hit = rules
             .iter()
-            .any(|r| r.action == RuleAction::Star && rule_matches(article, &r.re));
+            .any(|r| r.action == RuleAction::Star && rule_matches(article, &r.re, &body));
         let mut became_read = false;
         let mut became_star = false;
         if read_hit && !article.is_read {
@@ -412,7 +507,9 @@ pub fn search_articles(query: String, state: State<'_, AppState>) -> Result<Vec<
     let data = state.lock()?;
     // Only the active account: a search must not surface articles the reader
     // cannot see in the current view.
-    Ok(search_in_account(&data, term))
+    // Read bodies directly from disk so a broad search does not evict the
+    // reader's LRU cache.
+    Ok(search_in_account(&data, term, &|id| state.store.read_body(id)))
 }
 
 /// The account the whole view belongs to.
@@ -420,8 +517,13 @@ fn active_account_id(data: &AppData) -> Option<i32> {
     data.accounts.iter().find(|a| a.is_active).map(|a| a.id)
 }
 
-/// Article ids matching the query, restricted to the active account.
-fn search_in_account(data: &AppData, term: &str) -> Vec<String> {
+/// Article ids matching the query, restricted to the active account. Metadata
+/// is checked first; only remaining candidates load their body from disk.
+fn search_in_account(
+    data: &AppData,
+    term: &str,
+    body_loader: &dyn Fn(&str) -> Option<ArticleContent>,
+) -> Vec<String> {
     let term = term.to_ascii_lowercase();
     let active = active_account_id(data);
     data.articles
@@ -436,6 +538,9 @@ fn search_in_account(data: &AppData, term: &str) -> Vec<String> {
                 || a
                     .content_text
                     .as_deref()
+                    .is_some_and(|t| t.to_ascii_lowercase().contains(&term))
+                || body_loader(&a.id)
+                    .and_then(|b| b.content_text)
                     .is_some_and(|t| t.to_ascii_lowercase().contains(&term))
         })
         .map(|a| a.id.clone())
@@ -482,12 +587,11 @@ pub struct ArticleLayout {
     pub gallery: bool,
 }
 
-fn article_source(article: &Article) -> Option<&str> {
-    article
-        .content_html
+fn article_source(body: &ArticleContent) -> Option<&str> {
+    body.content_html
         .as_deref()
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| article.summary_html.as_deref().filter(|s| !s.trim().is_empty()))
+        .or_else(|| body.summary_html.as_deref().filter(|s| !s.trim().is_empty()))
 }
 
 /// Manual override for one article, falling back to its feed's setting.
@@ -502,9 +606,9 @@ fn article_gallery_override(data: &AppData, article: &Article) -> Option<bool> {
     if feed_disabled { Some(false) } else { None }
 }
 
-fn article_layout(data: &AppData, article: &Article) -> ArticleLayout {
-    let body = article_html::prepare_body(article_source(article));
-    let auto_gallery = article_html::is_gallery_article(&body);
+fn article_layout(data: &AppData, article: &Article, body: &ArticleContent) -> ArticleLayout {
+    let prepared = article_html::prepare_body(article_source(body));
+    let auto_gallery = article_html::is_gallery_article(&prepared);
     let gallery = article_gallery_override(data, article).unwrap_or(auto_gallery);
     ArticleLayout { auto_gallery, gallery }
 }
@@ -519,7 +623,8 @@ pub fn get_article_layout(id: String, state: State<'_, AppState>) -> Result<Arti
         .iter()
         .find(|a| a.id == id)
         .ok_or_else(|| "找不到这篇文章".to_string())?;
-    Ok(article_layout(&data, article))
+    let body = state.body_for(&id).unwrap_or_default();
+    Ok(article_layout(&data, article, &body))
 }
 
 /// Persist a manual image-gallery choice for one article.
@@ -556,7 +661,8 @@ pub fn get_article_html(
         .iter()
         .find(|a| a.id == id)
         .ok_or_else(|| "找不到这篇文章".to_string())?;
-    let source = article_source(article);
+    let body = state.body_for(&id).unwrap_or_default();
+    let source = article_source(&body);
     let base = article.link.as_deref().filter(|s| !s.trim().is_empty());
     let force_gallery = article_gallery_override(&data, article);
     // Prefer the caller's live settings so typography changes take effect
@@ -874,14 +980,13 @@ pub async fn fetch_full_text(
     let body = images::embed_images(&client, &link, &extracted).await;
     let text = html::to_text(Some(&body), 400_000);
 
-    // Persist the extracted body so subsequent reads don't refetch.
+    // Persist the extracted body as its own file so subsequent reads don't
+    // refetch, without loading it into the metadata AppData.
     {
-        let mut data = state.lock()?;
-        if let Some(article) = data.articles.iter_mut().find(|a| a.id == id) {
-            article.content_html = Some(body.clone());
-            article.content_text = Some(text);
-        }
-        state.persist(&data)?;
+        let mut stored = state.body_for(&id).unwrap_or_default();
+        stored.content_html = Some(body.clone());
+        stored.content_text = Some(text);
+        state.save_body(&id, &stored)?;
     }
 
     let mut page_html = article_html::render(
@@ -1920,7 +2025,16 @@ async fn sync_subscriptions_inner(state: &AppState) -> Result<SyncPlan, String> 
                 .map(|f| f.id.clone())
                 .collect();
             data.feeds.retain(|f| !removed.contains(&f.id));
+            let removed_bodies: Vec<String> = data
+                .articles
+                .iter()
+                .filter(|a| removed.contains(&a.feed_id))
+                .map(|a| a.id.clone())
+                .collect();
             data.articles.retain(|a| !removed.contains(&a.feed_id));
+            for id in removed_bodies {
+                state.delete_body(&id);
+            }
             let live_articles: HashSet<String> =
                 data.articles.iter().map(|a| a.id.clone()).collect();
             data.pending_marks
@@ -2050,6 +2164,11 @@ async fn sync_feed_inner(state: &AppState, feed_id: &str) -> FeedSyncResult {
                         for item in &parsed.items {
                             let mut article = article_from_parsed(account.id, &feed, item);
                             apply_rules_on_ingest(&mut article, &rules);
+                            let content = ArticleContent::from_article(&article);
+                            if !content.is_empty() {
+                                let _ = state.save_body(&article.id, &content);
+                                ArticleContent::clear_from(&mut article);
+                            }
                             if upsert_article(&mut data, article) {
                                 added += 1;
                             }
@@ -2113,6 +2232,11 @@ async fn sync_feed_inner(state: &AppState, feed_id: &str) -> FeedSyncResult {
                     let mut article = article_from_greader(account.id, &feed.id, item);
                     let (rule_read, rule_star) = apply_rules_on_ingest(&mut article, &rules);
                     let article_id = article.id.clone();
+                    let content = ArticleContent::from_article(&article);
+                    if !content.is_empty() {
+                        let _ = state.save_body(&article_id, &content);
+                        ArticleContent::clear_from(&mut article);
+                    }
                     if upsert_article_synced(&mut data, article, Some(&pending_ids)) {
                         added += 1;
                         if rule_read {
@@ -2132,6 +2256,9 @@ async fn sync_feed_inner(state: &AppState, feed_id: &str) -> FeedSyncResult {
                         }
                         keep
                     });
+                    for id in &removed_now {
+                        state.delete_body(id);
+                    }
                     result.removed = removed_now;
                 }
                 collect_changes(&data, &feed.id, &before, &mut result.changed);
@@ -2296,6 +2423,11 @@ async fn add_feed_inner(
     data.feeds.push(feed.clone());
     for mut article in articles {
         apply_rules_on_ingest(&mut article, &rules);
+        let content = ArticleContent::from_article(&article);
+        if !content.is_empty() {
+            let _ = state.save_body(&article.id, &content);
+            ArticleContent::clear_from(&mut article);
+        }
         upsert_article(&mut data, article);
     }
     if remote {
@@ -2550,7 +2682,16 @@ async fn remove_feed_inner(id: &str, state: &State<'_, AppState>) -> Result<(), 
         let remote_id = feed.remote_id.clone();
         let title = feed.title.clone();
         data.feeds.retain(|f| f.id != id);
+        let removed_bodies: Vec<String> = data
+            .articles
+            .iter()
+            .filter(|a| a.feed_id == id)
+            .map(|a| a.id.clone())
+            .collect();
         data.articles.retain(|a| a.feed_id != id);
+        for article_id in removed_bodies {
+            state.delete_body(&article_id);
+        }
         data.pending_subscriptions.retain(|p| p.feed_id != id);
         data.pending_feed_edits.retain(|p| p.feed_id != id);
         if let Some(account) = account {
@@ -2951,7 +3092,16 @@ pub fn delete_account(id: i32, state: State<'_, AppState>) -> Result<Vec<Account
         .map(|f| f.id.clone())
         .collect();
     data.feeds.retain(|f| f.account_id != id);
+    let removed_bodies: Vec<String> = data
+        .articles
+        .iter()
+        .filter(|a| a.account_id == id)
+        .map(|a| a.id.clone())
+        .collect();
     data.articles.retain(|a| a.account_id != id);
+    for article_id in removed_bodies {
+        state.delete_body(&article_id);
+    }
     data.groups.retain(|g| g.account_id != id);
     data.pending_subscriptions
         .retain(|p| p.account_id != id && !feed_ids.contains(&p.feed_id));
@@ -3763,10 +3913,10 @@ mod tests {
     fn search_never_crosses_accounts() {
         let mut data = two_accounts();
         // Both articles match, but only the active one may be returned.
-        assert_eq!(search_in_account(&data, "Alpha"), vec!["a-news"]);
+        assert_eq!(search_in_account(&data, "Alpha", &|_| None), vec!["a-news"]);
 
         switch_account_in(&mut data, 2).unwrap();
-        assert_eq!(search_in_account(&data, "Alpha"), vec!["a-other"]);
+        assert_eq!(search_in_account(&data, "Alpha", &|_| None), vec!["a-other"]);
     }
 
     #[test]
@@ -3776,6 +3926,10 @@ mod tests {
             "<p><img src=\"https://example.com/2.jpg\"></p><p>配文二</p>",
             "<p><img src=\"https://example.com/3.jpg\"></p><p>配文三</p>",
         );
+        let article_body = ArticleContent {
+            content_html: Some(body.to_string()),
+            ..ArticleContent::default()
+        };
         let mut data = AppData {
             feeds: vec![Feed {
                 id: "f1".into(),
@@ -3785,29 +3939,28 @@ mod tests {
             articles: vec![Article {
                 id: "a1".into(),
                 feed_id: "f1".into(),
-                content_html: Some(body.to_string()),
                 ..Article::default()
             }],
             ..AppData::default()
         };
         // Auto-detected gallery: button shown and active.
-        let layout = article_layout(&data, &data.articles[0]);
+        let layout = article_layout(&data, &data.articles[0], &article_body);
         assert!(layout.auto_gallery && layout.gallery);
 
         // Article-level manual off.
         data.articles[0].gallery_override = Some(false);
-        let layout = article_layout(&data, &data.articles[0]);
+        let layout = article_layout(&data, &data.articles[0], &article_body);
         assert!(layout.auto_gallery && !layout.gallery);
 
         // Feed-level non-gallery wins when the article has no override.
         data.articles[0].gallery_override = None;
         data.feeds[0].gallery_disabled = true;
-        let layout = article_layout(&data, &data.articles[0]);
+        let layout = article_layout(&data, &data.articles[0], &article_body);
         assert!(layout.auto_gallery && !layout.gallery);
 
         // Article-level manual on beats a non-gallery feed.
         data.articles[0].gallery_override = Some(true);
-        let layout = article_layout(&data, &data.articles[0]);
+        let layout = article_layout(&data, &data.articles[0], &article_body);
         assert!(layout.auto_gallery && layout.gallery);
     }
 
