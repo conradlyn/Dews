@@ -5,7 +5,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 interface Props {
   /** Sync + menu controls moved up from the feed pane header on Windows. */
   feedActions?: ReactNode;
-  /** Feed pane is scrolled: shrink the two controls to 60% like macOS. */
+  /** Feed pane is scrolled: shrink the two controls to 90% with a subtle lift. */
   feedCompact?: boolean;
 }
 

@@ -1882,7 +1882,7 @@ body.splitter-idle .splitter { cursor: default !important; }
   align-items: center;
   gap: 6px;
   cursor: default;
-  transition: padding-top 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
+  transition: padding-bottom 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 .win-titlebar-feed-actions-inner {
   display: flex;
@@ -2079,28 +2079,28 @@ body.splitter-idle .splitter { cursor: default !important; }
   padding-top: calc(var(--compact-top) * 2 + 24px);
 }
 
-/* Windows: the feed controls live in the 30px title bar, which cannot fit a
-   24px button under the 10px top inset, so they shrink to 60% there. */
+/* Windows: the feed controls live in the 30px title bar, so on scroll they
+   only shrink to 90% (27px) and drift 1.5px upward via padding-bottom — a
+   subtle motion that signals scrolling without shrinking them drastically. */
 .win-titlebar-feed-actions.compact {
-  align-items: flex-start;
-  padding-top: var(--compact-top);
+  padding-bottom: 3px;
 }
 .win-titlebar-feed-actions.compact .win-titlebar-feed-actions-inner {
-  gap: 3.6px;
+  gap: 5.4px;
 }
 .win-titlebar-feed-actions.compact .tool-btn,
 .win-titlebar-feed-actions.compact .app-menu-trigger {
-  width: 18px;
-  height: 18px;
-  border-radius: 3.6px;
+  width: 27px;
+  height: 27px;
+  border-radius: 5.4px;
 }
 .win-titlebar-feed-actions.compact .app-menu-trigger {
-  font-size: 9px;
+  font-size: 13.5px;
 }
 .win-titlebar-feed-actions.compact svg {
-  width: 10.2px;
-  height: 10.2px;
-  top: 0.23px;
+  width: 15.3px;
+  height: 15.3px;
+  top: 0.35px;
 }
 
 /* Article list header: icon/title/count shrink to 80% and align with the top
@@ -2186,6 +2186,13 @@ body.splitter-idle .splitter { cursor: default !important; }
   /* 24px buttons centred on the title line: 14px inset + half a 0.8-scale
      title line box minus half the button, measured from the second row. */
   margin-top: calc(var(--reading-title-size, 19px) * -0.56 - 20px);
+}
+/* Windows: keep the three reading actions on the compressed source/date row
+   (below the title), centred with that row instead of rising onto the title. */
+.app-shell.win-overlay .reading-head.compact .reading-actions {
+  align-self: center;
+  height: 24px;
+  margin-top: 0;
 }
 .app-shell .reading-head.compact .reading-actions .tool-btn.reading-action {
   width: 24px;
