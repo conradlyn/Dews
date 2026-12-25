@@ -470,6 +470,75 @@ pub fn is_windows() -> bool {
 // Reading pane
 // ---------------------------------------------------------------------------
 
+/// Layout state of one article: `auto_gallery` says whether the content
+/// matches the image-first heuristic, `gallery` is the effective mode after
+/// applying the article and feed overrides. The UI shows the toggle whenever
+/// `auto_gallery` is true (or the article was manually enabled), and lights it
+/// up when `gallery` is true.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArticleLayout {
+    pub auto_gallery: bool,
+    pub gallery: bool,
+}
+
+fn article_source(article: &Article) -> Option<&str> {
+    article
+        .content_html
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| article.summary_html.as_deref().filter(|s| !s.trim().is_empty()))
+}
+
+/// Manual override for one article, falling back to its feed's setting.
+fn article_gallery_override(data: &AppData, article: &Article) -> Option<bool> {
+    if let Some(value) = article.gallery_override {
+        return Some(value);
+    }
+    let feed_disabled = data
+        .feeds
+        .iter()
+        .any(|f| f.id == article.feed_id && f.gallery_disabled);
+    if feed_disabled { Some(false) } else { None }
+}
+
+fn article_layout(data: &AppData, article: &Article) -> ArticleLayout {
+    let body = article_html::prepare_body(article_source(article));
+    let auto_gallery = article_html::is_gallery_article(&body);
+    let gallery = article_gallery_override(data, article).unwrap_or(auto_gallery);
+    ArticleLayout { auto_gallery, gallery }
+}
+
+/// Report whether an article is treated as an image-first gallery, so the
+/// reading header can show and light the image toggle.
+#[tauri::command]
+pub fn get_article_layout(id: String, state: State<'_, AppState>) -> Result<ArticleLayout, String> {
+    let data = state.lock()?;
+    let article = data
+        .articles
+        .iter()
+        .find(|a| a.id == id)
+        .ok_or_else(|| "找不到这篇文章".to_string())?;
+    Ok(article_layout(&data, article))
+}
+
+/// Persist a manual image-gallery choice for one article.
+#[tauri::command]
+pub fn set_article_gallery(
+    id: String,
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let mut data = state.lock()?;
+    let article = data
+        .articles
+        .iter_mut()
+        .find(|a| a.id == id)
+        .ok_or_else(|| "找不到这篇文章".to_string())?;
+    article.gallery_override = Some(enabled);
+    state.persist(&data)
+}
+
 #[tauri::command]
 pub fn get_article_html(
     id: String,
@@ -487,12 +556,9 @@ pub fn get_article_html(
         .iter()
         .find(|a| a.id == id)
         .ok_or_else(|| "找不到这篇文章".to_string())?;
-    let source = article
-        .content_html
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| article.summary_html.as_deref().filter(|s| !s.trim().is_empty()));
+    let source = article_source(article);
     let base = article.link.as_deref().filter(|s| !s.trim().is_empty());
+    let force_gallery = article_gallery_override(&data, article);
     // Prefer the caller's live settings so typography changes take effect
     // immediately, even before the debounced save reaches the backend.
     let settings = settings_override.as_ref().unwrap_or(&data.settings);
@@ -509,6 +575,7 @@ pub fn get_article_html(
             indent_chars: settings.reading_indent,
             toc: article_html::TocMode::from_setting(&settings.toc_mode),
             gallery_columns: settings.gallery_columns,
+            force_gallery,
         },
     );
     if page.contains("</body>") {
@@ -738,6 +805,7 @@ pub async fn fetch_full_text(
             .iter()
             .find(|a| a.id == id)
             .ok_or_else(|| "找不到这篇文章".to_string())?;
+        let force_gallery = article_gallery_override(&data, article);
         let link = article
             .link
             .as_deref()
@@ -762,6 +830,7 @@ pub async fn fetch_full_text(
                 indent_chars: s.reading_indent,
                 toc: article_html::TocMode::from_setting(&s.toc_mode),
                 gallery_columns: s.gallery_columns,
+                force_gallery,
             },
         )
     };
@@ -1543,6 +1612,7 @@ fn article_from_parsed(
         is_archived: false,
         snippet: Some(html::snippet(item.summary_html.as_deref(), 240)),
         thumbnail_url: item.thumbnail_url.clone(),
+        gallery_override: None,
     }
 }
 
@@ -1566,6 +1636,7 @@ fn article_from_greader(account_id: i32, feed_id: &str, item: &GReaderItem) -> A
         is_archived: false,
         snippet: Some(html::snippet(item.summary_html.as_deref(), 240)),
         thumbnail_url: item.thumbnail_url.clone(),
+        gallery_override: None,
     }
 }
 
@@ -1825,6 +1896,7 @@ async fn sync_subscriptions_inner(state: &AppState) -> Result<SyncPlan, String> 
                         etag: None,
                         last_modified: None,
                         failure_count: 0,
+                        gallery_disabled: false,
                     });
                 }
             }
@@ -2134,6 +2206,7 @@ pub async fn sync_all(state: State<'_, AppState>) -> Result<SyncReport, String> 
 async fn add_feed_inner(
     url: &str,
     group_id: Option<String>,
+    gallery_disabled: bool,
     state: &AppState,
 ) -> Result<String, String> {
     let url = url.trim();
@@ -2210,6 +2283,7 @@ async fn add_feed_inner(
         etag: None,
         last_modified: None,
         failure_count: 0,
+        gallery_disabled,
     };
     let articles: Vec<Article> = parsed
         .items
@@ -2451,9 +2525,10 @@ pub fn set_feed_group(
 pub async fn add_feed(
     url: String,
     group_id: Option<String>,
+    gallery_disabled: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    add_feed_inner(&url, group_id, &state).await
+    add_feed_inner(&url, group_id, gallery_disabled.unwrap_or(false), &state).await
 }
 
 /// Remove a subscription. The local row disappears right away; the remote
@@ -2507,6 +2582,7 @@ pub async fn update_feed(
     url: Option<String>,
     group_id: Option<String>,
     website: Option<String>,
+    gallery_disabled: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let mut data = state.lock()?;
@@ -2566,6 +2642,9 @@ pub async fn update_feed(
         }
         if let Some(ref w) = website {
             feed.website = w.clone();
+        }
+        if let Some(disabled) = gallery_disabled {
+            feed.gallery_disabled = disabled;
         }
         if let Some(ref u) = url_changed {
             // Re-fetch from the new address on the next sync.
@@ -3688,6 +3767,48 @@ mod tests {
 
         switch_account_in(&mut data, 2).unwrap();
         assert_eq!(search_in_account(&data, "Alpha"), vec!["a-other"]);
+    }
+
+    #[test]
+    fn article_and_feed_gallery_overrides_take_precedence_over_auto_detection() {
+        let body = concat!(
+            "<p><img src=\"https://example.com/1.jpg\"></p><p>配文一</p>",
+            "<p><img src=\"https://example.com/2.jpg\"></p><p>配文二</p>",
+            "<p><img src=\"https://example.com/3.jpg\"></p><p>配文三</p>",
+        );
+        let mut data = AppData {
+            feeds: vec![Feed {
+                id: "f1".into(),
+                gallery_disabled: false,
+                ..Feed::default()
+            }],
+            articles: vec![Article {
+                id: "a1".into(),
+                feed_id: "f1".into(),
+                content_html: Some(body.to_string()),
+                ..Article::default()
+            }],
+            ..AppData::default()
+        };
+        // Auto-detected gallery: button shown and active.
+        let layout = article_layout(&data, &data.articles[0]);
+        assert!(layout.auto_gallery && layout.gallery);
+
+        // Article-level manual off.
+        data.articles[0].gallery_override = Some(false);
+        let layout = article_layout(&data, &data.articles[0]);
+        assert!(layout.auto_gallery && !layout.gallery);
+
+        // Feed-level non-gallery wins when the article has no override.
+        data.articles[0].gallery_override = None;
+        data.feeds[0].gallery_disabled = true;
+        let layout = article_layout(&data, &data.articles[0]);
+        assert!(layout.auto_gallery && !layout.gallery);
+
+        // Article-level manual on beats a non-gallery feed.
+        data.articles[0].gallery_override = Some(true);
+        let layout = article_layout(&data, &data.articles[0]);
+        assert!(layout.auto_gallery && layout.gallery);
     }
 
 }

@@ -6,6 +6,7 @@ export interface FeedEditValue {
   url: string;
   groupId: string;
   website: string;
+  galleryDisabled: boolean;
 }
 
 interface Props {
@@ -23,6 +24,7 @@ export default function FeedEditDialog({ feed, groups, isLocal, onSave, onClose 
   const [url, setUrl] = useState(feed.url);
   const [groupId, setGroupId] = useState(feed.group_id ?? "");
   const [website, setWebsite] = useState(feed.website ?? "");
+  const [galleryDisabled, setGalleryDisabled] = useState(feed.gallery_disabled ?? false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const groupOptions =
@@ -49,6 +51,7 @@ export default function FeedEditDialog({ feed, groups, isLocal, onSave, onClose 
         url: address,
         groupId,
         website: website.trim(),
+        galleryDisabled,
       });
     } catch (e) {
       setError(String(e));
@@ -110,6 +113,16 @@ export default function FeedEditDialog({ feed, groups, isLocal, onSave, onClose 
               onChange={(e) => setWebsite(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter") void submit(); }}
             />
+
+            <label htmlFor="edit-feed-gallery">图片文章排版</label>
+            <select
+              id="edit-feed-gallery"
+              value={galleryDisabled ? "disabled" : ""}
+              onChange={(e) => setGalleryDisabled(e.target.value === "disabled")}
+            >
+              <option value="">自动识别（图片为主时瀑布流展示）</option>
+              <option value="disabled">非图片订阅源（按普通图文排版）</option>
+            </select>
 
             {!isLocal && (
               <p className="about-hint span-all" style={{ margin: 0 }}>

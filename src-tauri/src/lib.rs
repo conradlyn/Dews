@@ -45,6 +45,8 @@ pub fn run() {
             commands::restart_app,
             commands::search_articles,
             commands::get_article_html,
+            commands::get_article_layout,
+            commands::set_article_gallery,
             commands::fetch_image_data,
             commands::fetch_favicon,
             commands::fetch_full_text,

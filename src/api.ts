@@ -5,6 +5,7 @@ import type {
   AccountKind,
   AppData,
   AppSettings,
+  ArticleLayout,
   FeedCheck,
   SyncReport,
   SyncPlan,
@@ -33,6 +34,12 @@ export const api = {
   searchArticles: (query: string) => invoke<string[]>("search_articles", { query }),
   getArticleHtml: (id: string, settings?: AppSettings) =>
     invoke<string>("get_article_html", { id, settingsOverride: settings ?? null }),
+  /** Whether an article is an image-first candidate and its effective layout. */
+  getArticleLayout: (id: string) =>
+    invoke<ArticleLayout>("get_article_layout", { id }),
+  /** Persist a manual gallery on/off choice for one article. */
+  setArticleGallery: (id: string, enabled: boolean) =>
+    invoke<void>("set_article_gallery", { id, enabled }),
   /** Download a single hotlink-protected image on demand (no render delay). */
   fetchImageData: (url: string, referer?: string) =>
     invoke<string>("fetch_image_data", { url, referer: referer ?? null }),
@@ -53,8 +60,12 @@ export const api = {
   syncSubscriptions: () => invoke<SyncPlan>("sync_subscriptions"),
   syncFeedArticles: (feedId: string) =>
     invoke<FeedSyncResult>("sync_feed_articles", { feedId }),
-  addFeed: (url: string, groupId: string | null) =>
-    invoke<string>("add_feed", { url, groupId }),
+  addFeed: (url: string, groupId: string | null, galleryDisabled?: boolean) =>
+    invoke<string>("add_feed", {
+      url,
+      groupId,
+      galleryDisabled: galleryDisabled ?? null,
+    }),
   checkFeed: (url: string) => invoke<FeedCheck>("check_feed", { url }),
   removeFeed: (id: string) => invoke<void>("remove_feed", { id }),
   updateFeed: (args: {
@@ -63,6 +74,7 @@ export const api = {
     url?: string;
     groupId?: string | null;
     website?: string | null;
+    galleryDisabled?: boolean | null;
   }) =>
     invoke<void>("update_feed", {
       id: args.id,
@@ -70,6 +82,7 @@ export const api = {
       url: args.url ?? null,
       groupId: args.groupId === undefined ? null : args.groupId,
       website: args.website === undefined ? null : args.website,
+      galleryDisabled: args.galleryDisabled === undefined ? null : args.galleryDisabled,
     }),
   batchMoveFeeds: (ids: string[], groupId: string | null) =>
     invoke<number>("batch_move_feeds", { ids, groupId }),

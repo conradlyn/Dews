@@ -270,11 +270,14 @@ pub struct ReadingStyle {
     pub indent_chars: i32,
     pub toc: TocMode,
     pub gallery_columns: i32,
+    /// Manual override of the image-first waterfall layout. `None` uses the
+    /// automatic content heuristic; `Some(false)`/`Some(true)` force a layout.
+    pub force_gallery: Option<bool>,
 }
 
 impl Default for ReadingStyle {
     fn default() -> Self {
-        Self { margin_px: 34, line_height: 1.85, indent_chars: 0, toc: TocMode::Auto, gallery_columns: 3 }
+        Self { margin_px: 34, line_height: 1.85, indent_chars: 0, toc: TocMode::Auto, gallery_columns: 3, force_gallery: None }
     }
 }
 
@@ -1001,7 +1004,9 @@ body {{
     )
 }
 
-pub fn render(html: Option<&str>, base_url: Option<&str>, dark: bool, font_size: i32, font_family: Option<&str>, style: ReadingStyle) -> String {
+/// Clean and normalize article HTML once, so layout inspection and rendering
+/// always see the same images and text.
+pub fn prepare_body(html: Option<&str>) -> String {
     let mut body = clean(html);
     if body.trim().is_empty() {
         body = "<p style=\"color:#888\">（该文章没有可显示的正文，请打开原文阅读。）</p>".to_string();
@@ -1009,7 +1014,17 @@ pub fn render(html: Option<&str>, base_url: Option<&str>, dark: bool, font_size:
     body = anchor_re()
         .replace_all(&body, "<a target=\"_blank\" rel=\"noopener noreferrer\" ")
         .to_string();
-    body = normalize_image_urls(&body);
+    normalize_image_urls(&body)
+}
+
+/// Whether the automatic heuristic would treat this article body as an
+/// image-first gallery. Used by the UI to decide whether to show the toggle.
+pub fn is_gallery_article(body: &str) -> bool {
+    gallery_tiles(body).is_some()
+}
+
+pub fn render(html: Option<&str>, base_url: Option<&str>, dark: bool, font_size: i32, font_family: Option<&str>, style: ReadingStyle) -> String {
+    let mut body = prepare_body(html);
     if style.indent_chars.clamp(0, 8) > 0 {
         body = mark_native_indent_paragraphs(&body);
     }
@@ -1049,13 +1064,16 @@ pub fn render(html: Option<&str>, base_url: Option<&str>, dark: bool, font_size:
     };
 
     // Image-first articles switch to the paired waterfall layout instead of the
-    // prose column. `body` is already normalized (lazy src promoted, tracking
-    // pixels dropped), so the same Referer image-repair pipeline still applies.
-    if let Some((tiles, intro)) = gallery_tiles(&body) {
-        return render_gallery(
-            &tiles, &intro, &base_tag, &style, &font, size, margin,
-            bg, fg, muted, border, code_bg, scroll_thumb, scroll_thumb_hover,
-        );
+    // prose column, unless the user turned it off for this article or feed.
+    // `body` is already normalized (lazy src promoted, tracking pixels dropped),
+    // so the same Referer image-repair pipeline still applies either way.
+    if style.force_gallery != Some(false) {
+        if let Some((tiles, intro)) = gallery_tiles(&body) {
+            return render_gallery(
+                &tiles, &intro, &base_tag, &style, &font, size, margin,
+                bg, fg, muted, border, code_bg, scroll_thumb, scroll_thumb_hover,
+            );
+        }
     }
 
     // The scrollbar script is always needed; the outline only when enabled.
@@ -1244,7 +1262,7 @@ mod tests {
             false,
             16,
             None,
-            ReadingStyle { margin_px: 64, line_height: 2.1, indent_chars: 2, toc: TocMode::Auto, gallery_columns: 3 },
+            ReadingStyle { margin_px: 64, line_height: 2.1, indent_chars: 2, toc: TocMode::Auto, gallery_columns: 3, force_gallery: None },
         );
         assert!(out.contains("--margin: 64px;"));
         assert!(out.contains("--line-height: 2.1"));
@@ -1273,7 +1291,7 @@ mod tests {
             false,
             16,
             None,
-            ReadingStyle { margin_px: 34, line_height: 1.85, indent_chars: 2, toc: TocMode::Off, gallery_columns: 3 },
+            ReadingStyle { margin_px: 34, line_height: 1.85, indent_chars: 2, toc: TocMode::Off, gallery_columns: 3, force_gallery: None },
         );
         assert!(out.contains("<p data-dews-indent=\"native\">　　【财新网】正文第一段。</p>"));
         assert!(out.contains("<p data-dews-indent=\"native\">&emsp;&emsp;实体空格缩进</p>"));
@@ -1296,7 +1314,7 @@ mod tests {
             false,
             16,
             None,
-            ReadingStyle { margin_px: 34, line_height: 1.85, indent_chars: 0, toc: TocMode::Off, gallery_columns: 3 },
+            ReadingStyle { margin_px: 34, line_height: 1.85, indent_chars: 0, toc: TocMode::Off, gallery_columns: 3, force_gallery: None },
         );
         assert!(out.contains("<p>　　【财新网】正文第一段。</p>"));
         assert!(!out.contains("data-dews-indent=\"native\""));
@@ -1548,5 +1566,29 @@ mod tests {
         assert!(out.contains("columns: 4;"));
         assert_eq!(out.matches("class=\"tile\"").count(), 5);
         assert!(out.contains("is-scrolling"));
+    }
+
+    #[test]
+    fn force_gallery_false_restores_prose_layout_for_image_heavy_articles() {
+        let body = concat!(
+            "<p><img src=\"https://example.com/1.jpg\"></p><p>第一张配文。</p>",
+            "<p><img src=\"https://example.com/2.jpg\"></p><p>第二张配文。</p>",
+            "<p><img src=\"https://example.com/3.jpg\"></p><p>第三张配文。</p>",
+        );
+        assert!(is_gallery_article(&prepare_body(Some(body))));
+        let auto = render(Some(body), None, false, 15, None, ReadingStyle::default());
+        assert!(auto.contains("gallery-grid"));
+        let prose = render(
+            Some(body), None, false, 15, None,
+            ReadingStyle { force_gallery: Some(false), ..ReadingStyle::default() },
+        );
+        assert!(!prose.contains("gallery-grid"));
+        assert!(prose.contains("第一张配文"));
+        assert!(prose.contains("src=\"https://example.com/1.jpg\""));
+        let forced = render(
+            Some(body), None, false, 15, None,
+            ReadingStyle { force_gallery: Some(true), ..ReadingStyle::default() },
+        );
+        assert!(forced.contains("gallery-grid"));
     }
 }

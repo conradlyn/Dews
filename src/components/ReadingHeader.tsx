@@ -10,6 +10,10 @@ interface Props {
   fetching: boolean;
   fullTextFetched: boolean;
   scrolled: boolean;
+  /** Show the image-first layout toggle for image-heavy articles. */
+  showGalleryToggle: boolean;
+  galleryActive: boolean;
+  onToggleGallery: (article: Article) => void;
   onFetchFullText: (article: Article) => void;
   onOpenOriginal: (url: string) => void;
   onToggleStar: (article: Article) => void;
@@ -23,6 +27,9 @@ function ReadingHeader({
   fetching,
   fullTextFetched,
   scrolled,
+  showGalleryToggle,
+  galleryActive,
+  onToggleGallery,
   onFetchFullText,
   onOpenOriginal,
   onToggleStar,
@@ -98,6 +105,17 @@ function ReadingHeader({
             {article.author && <span>· {article.author}</span>}
           </div>
           <div className="reading-actions">
+            {showGalleryToggle && (
+              <button
+                className={`tool-btn reading-action gallery-toggle${galleryActive ? " on" : ""}`}
+                onClick={() => onToggleGallery(article)}
+                data-tip={galleryActive ? "按普通图文排版" : "按图片文章排版"}
+                aria-label={galleryActive ? "按普通图文排版" : "按图片文章排版"}
+                aria-pressed={galleryActive}
+              >
+                <Icon name="image" size={16} />
+              </button>
+            )}
             <button
               className={`tool-btn reading-action${fetching ? " is-fetching" : ""}${fullTextFetched ? " fetched" : ""}`}
               disabled={fetching || !article.link}

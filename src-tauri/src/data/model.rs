@@ -94,6 +94,11 @@ pub struct Feed {
     #[serde(default)]
     pub last_modified: Option<String>,
     pub failure_count: i32,
+    /// Mark this subscription as a non-gallery (text-first) feed: automatic
+    /// image-first detection is suppressed for its articles unless an article
+    /// explicitly overrides it.
+    #[serde(default)]
+    pub gallery_disabled: bool,
 }
 
 impl Default for Feed {
@@ -111,6 +116,7 @@ impl Default for Feed {
             etag: None,
             last_modified: None,
             failure_count: 0,
+            gallery_disabled: false,
         }
     }
 }
@@ -136,6 +142,11 @@ pub struct Article {
     pub is_archived: bool,
     pub snippet: Option<String>,
     pub thumbnail_url: Option<String>,
+    /// Manual override of the image-first ("gallery") reading layout:
+    /// `None` follows auto detection and the feed setting, `Some(true)` forces
+    /// the waterfall, `Some(false)` forces the normal prose layout.
+    #[serde(default)]
+    pub gallery_override: Option<bool>,
 }
 
 impl Default for Article {
@@ -157,6 +168,7 @@ impl Default for Article {
             is_archived: false,
             snippet: None,
             thumbnail_url: None,
+            gallery_override: None,
         }
     }
 }

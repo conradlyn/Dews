@@ -38,6 +38,8 @@ export interface Feed {
   group_id: string | null;
   last_synced: string | null;
   failure_count: number;
+  /** Marked as a non-gallery (text-first) subscription. */
+  gallery_disabled?: boolean;
 }
 
 export interface Article {
@@ -54,6 +56,14 @@ export interface Article {
   is_archived: boolean;
   snippet: string | null;
   thumbnail_url: string | null;
+  /** Manual override of the image-first waterfall layout. */
+  gallery_override?: boolean | null;
+}
+
+/** Image-first layout state for the currently selected article. */
+export interface ArticleLayout {
+  autoGallery: boolean;
+  gallery: boolean;
 }
 
 export type FilterAction = "hide" | "read" | "star";

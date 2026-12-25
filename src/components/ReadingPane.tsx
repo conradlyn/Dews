@@ -10,7 +10,10 @@ interface Props {
   fetching: boolean;
   fullTextFetched: boolean;
   scrolled: boolean;
+  showGalleryToggle: boolean;
+  galleryActive: boolean;
   onScrolledChange: (scrolled: boolean) => void;
+  onToggleGallery: (article: Article) => void;
   onFetchFullText: (article: Article) => void;
   onOpenOriginal: (url: string) => void;
   onToggleStar: (article: Article) => void;
@@ -24,7 +27,10 @@ function ReadingPane({
   fetching,
   fullTextFetched,
   scrolled,
+  showGalleryToggle,
+  galleryActive,
   onScrolledChange,
+  onToggleGallery,
   onFetchFullText,
   onOpenOriginal,
   onToggleStar,
@@ -116,7 +122,10 @@ function ReadingPane({
         fetching={fetching}
         fullTextFetched={fullTextFetched}
         scrolled={scrolled}
+        showGalleryToggle={showGalleryToggle}
+        galleryActive={galleryActive}
         containerRef={headRef}
+        onToggleGallery={onToggleGallery}
         onFetchFullText={onFetchFullText}
         onOpenOriginal={onOpenOriginal}
         onToggleStar={onToggleStar}

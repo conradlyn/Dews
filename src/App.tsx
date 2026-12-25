@@ -23,6 +23,7 @@ import type {
   AppData,
   AppSettings,
   Article,
+  ArticleLayout,
   Feed,
   FeedCheck,
   FeedSyncResult,
@@ -60,6 +61,8 @@ export default function App() {
   const [scope, setScope] = useState<Scope>({ type: "all" });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [html, setHtml] = useState("");
+  const [articleLayout, setArticleLayout] = useState<ArticleLayout | null>(null);
+  const [htmlNonce, setHtmlNonce] = useState(0);
   const [query, setQuery] = useState("");
   const [searchResult, setSearchResult] = useState<{ query: string; ids: string[] } | null>(null);
   const [toast, setToast] = useState<{ text: string; error: boolean } | null>(null);
@@ -71,6 +74,7 @@ export default function App() {
   const [dialog, setDialog] = useState<Dialog>(null);
   const [feedUrl, setFeedUrl] = useState("");
   const [feedGroupId, setFeedGroupId] = useState("");
+  const [feedGalleryDisabled, setFeedGalleryDisabled] = useState(false);
   const [feedCheck, setFeedCheck] = useState<{ url: string; result: FeedCheck } | null>(null);
   const [checkingFeed, setCheckingFeed] = useState(false);
   const [editingFeed, setEditingFeed] = useState<Feed | null>(null);
@@ -629,17 +633,23 @@ export default function App() {
     const requestId = ++htmlRequestId.current;
     if (!selectedId) {
       setHtml("");
+      setArticleLayout(null);
       return;
     }
     setHtml("");
-    void api
-      .getArticleHtml(selectedId, data?.settings)
-      .then((page) => {
-        if (requestId === htmlRequestId.current) setHtml(page);
+    void Promise.all([
+      api.getArticleHtml(selectedId, data?.settings),
+      api.getArticleLayout(selectedId),
+    ])
+      .then(([page, layout]) => {
+        if (requestId !== htmlRequestId.current) return;
+        setHtml(page);
+        setArticleLayout(layout);
       })
       .catch((e) => {
         if (requestId !== htmlRequestId.current) return;
         setHtml("");
+        setArticleLayout(null);
         notify(String(e), true);
       });
     return () => {
@@ -648,6 +658,7 @@ export default function App() {
     };
   }, [
     selectedId,
+    htmlNonce,
     data?.settings.dark_theme,
     data?.settings.font_size,
     data?.settings.reading_font_family,
@@ -808,10 +819,14 @@ export default function App() {
     if (id === selectedId) {
       setHtml("");
       const requestId = ++htmlRequestId.current;
-      void api
-        .getArticleHtml(id, data.settings)
-        .then((page) => {
-          if (requestId === htmlRequestId.current) setHtml(page);
+      void Promise.all([
+        api.getArticleHtml(id, data.settings),
+        api.getArticleLayout(id),
+      ])
+        .then(([page, layout]) => {
+          if (requestId !== htmlRequestId.current) return;
+          setHtml(page);
+          setArticleLayout(layout);
         })
         .catch((e) => notify(String(e), true));
       return;
@@ -914,7 +929,10 @@ export default function App() {
     try {
       const page = await api.fetchFullText(article.id, data?.settings);
       // Only apply if the user hasn't moved to another article meanwhile.
-      if (selectedId === article.id) setHtml(page);
+      if (selectedId === article.id) {
+        setHtml(page);
+        void api.getArticleLayout(article.id).then(setArticleLayout).catch(() => {});
+      }
       await refresh();
       setFullTextFetchedIds((prev) => new Set(prev).add(article.id));
       notify("已获取全文");
@@ -928,6 +946,18 @@ export default function App() {
   const openOriginal = useCallback((url: string) => {
     void api.openExternal(url).catch((e) => notify(String(e), true));
   }, [notify]);
+
+  /** Flip an image-first article between waterfall and normal prose layout. */
+  const toggleGallery = useCallback(async (article: Article) => {
+    const enabled = !articleLayout?.gallery;
+    try {
+      await api.setArticleGallery(article.id, enabled);
+      setArticleLayout((prev) => (prev ? { ...prev, gallery: enabled } : prev));
+      setHtmlNonce((n) => n + 1);
+    } catch (e) {
+      notify(String(e), true);
+    }
+  }, [articleLayout?.gallery, notify]);
 
   /**
    * Switch the account the whole view belongs to. The backend makes it the
@@ -1130,9 +1160,10 @@ export default function App() {
       const check =
         feedCheck?.url === url ? feedCheck.result : await api.checkFeed(url);
       if (feedCheck?.url !== url) setFeedCheck({ url, result: check });
-      const message = await api.addFeed(url, feedGroupId || null);
+      const message = await api.addFeed(url, feedGroupId || null, feedGalleryDisabled);
       notify(message);
       setFeedUrl("");
+      setFeedGalleryDisabled(false);
       setFeedCheck(null);
       setDialog(null);
       await refresh();
@@ -1161,6 +1192,7 @@ export default function App() {
       url: value.url,
       groupId: value.groupId,
       website: value.website,
+      galleryDisabled: value.galleryDisabled,
     });
     setEditingFeed(null);
     await refresh();
@@ -1306,7 +1338,10 @@ export default function App() {
           fetching={!!selected && fetchingId === selected.id}
           fullTextFetched={!!selected && fullTextFetchedIds.has(selected.id)}
           scrolled={readingScrolled}
+          showGalleryToggle={!!articleLayout?.autoGallery}
+          galleryActive={!!articleLayout?.gallery}
           onScrolledChange={setReadingScrolled}
+          onToggleGallery={(a) => void toggleGallery(a)}
           onFetchFullText={(a) => void fetchFullText(a)}
           onOpenOriginal={openOriginal}
           onToggleStar={toggleStar}
@@ -1464,6 +1499,15 @@ export default function App() {
                   {activeGroups.map((group) => (
                     <option key={group.id} value={group.id}>{group.name}</option>
                   ))}
+                </select>
+                <label htmlFor="feed-gallery">图片文章排版</label>
+                <select
+                  id="feed-gallery"
+                  value={feedGalleryDisabled ? "disabled" : ""}
+                  onChange={(e) => setFeedGalleryDisabled(e.target.value === "disabled")}
+                >
+                  <option value="">自动识别（图片为主时瀑布流展示）</option>
+                  <option value="disabled">非图片订阅源（按普通图文排版）</option>
                 </select>
               </div>
               {feedCheck?.url === feedUrl.trim() && (

@@ -15,6 +15,7 @@ export type IconName =
   | "fetch"
   | "star"
   | "external"
+  | "image"
   | "search";
 
 interface Props {
@@ -130,6 +131,15 @@ export default function Icon({ name, size = 13, className }: Props) {
         <svg {...base}>
           <path d="M13 4h7v7M20 4l-9 9" />
           <path d="M18 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5" />
+        </svg>
+      );
+    case "image":
+      // Lucide-style landscape image: rounded frame, sun and mountain ridge.
+      return (
+        <svg {...base}>
+          <rect x="3" y="4" width="18" height="16" rx="2.5" />
+          <circle cx="8.5" cy="9.5" r="1.5" />
+          <path d="M21 16l-5.2-5.2L5 20.5" />
         </svg>
       );
     case "search":
