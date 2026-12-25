@@ -2769,7 +2769,7 @@ pub async fn import_opml(xml: String, state: State<'_, AppState>) -> Result<Stri
     let mut ok = 0;
     let mut errors = Vec::new();
     for sub in subscriptions {
-        match add_feed_inner(&sub.xml_url, None, &state).await {
+        match add_feed_inner(&sub.xml_url, None, false, &state).await {
             Ok(_) => ok += 1,
             Err(e) => errors.push(format!("{}：{e}", sub.title)),
         }
