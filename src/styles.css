@@ -743,13 +743,16 @@ body.splitter-idle .splitter { cursor: default !important; }
   flex-direction: column;
   justify-content: center;
   background: var(--pane-bg);
+  /* Keep the blur layer alive while the header is opaque so crossing the
+     scroll threshold only cross-fades background-color instead of creating
+     a backdrop-filter layer on that frame (a common WKWebView hitch). */
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
+  backdrop-filter: blur(14px) saturate(160%);
   transition: background-color 0.22s ease, height 0.26s cubic-bezier(0.25, 0.8, 0.25, 1),
     padding 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 .pane-head.frosted {
   background: var(--glass-bg);
-  -webkit-backdrop-filter: blur(14px) saturate(160%);
-  backdrop-filter: blur(14px) saturate(160%);
 }
 
 .pane-title {
@@ -1236,14 +1239,14 @@ body.splitter-idle .splitter { cursor: default !important; }
   column-gap: 14px;
   row-gap: 8px;
   background: var(--bg);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
+  backdrop-filter: blur(14px) saturate(160%);
   transition: background-color 0.22s ease,
     padding 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
   animation: pane-in 0.78s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 .reading-head.frosted {
   background: var(--glass-reading-bg);
-  -webkit-backdrop-filter: blur(14px) saturate(160%);
-  backdrop-filter: blur(14px) saturate(160%);
 }
 .reading-head h2 {
   grid-column: 1 / -1;
@@ -1270,6 +1273,7 @@ body.splitter-idle .splitter { cursor: default !important; }
 .reading-actions {
   grid-column: 2;
   grid-row: 2;
+  align-self: center;
   display: flex;
   gap: 6px;
   justify-content: flex-end;
@@ -2048,29 +2052,18 @@ body.splitter-idle .splitter { cursor: default !important; }
   --compact-head-height: 73px;
 }
 
-/* Feed pane: the two controls shrink to 80% on macOS and tuck up against the
-   window top. Both the move (slot padding-top) and the size (width/height/
-   svg/font-size) are layout transitions, the same kind the article list uses,
-   so they advance together and read as one natural motion. */
-.app-shell:not(.win-overlay) .feed-head.compact .feed-menu-slot {
-  padding-top: var(--compact-top);
+/* Feed pane (macOS): the whole control group moves and scales as ONE
+   compositor transform while the slot's padding stays fixed. Previously the
+   slot padding and each button's width/height/svg/font-size animated as
+   separate layout properties, forcing a full header relayout on every frame
+   of the 0.26s collapse on WKWebView. The end state is identical: 30px ->
+   24px (80%), centre 43.5px -> 26px, anchored from the top right. */
+.app-shell:not(.win-overlay) .feed-head-actions {
+  transform-origin: top right;
+  transition: transform 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 .app-shell:not(.win-overlay) .feed-head.compact .feed-head-actions {
-  gap: 4.8px;
-}
-.app-shell:not(.win-overlay) .feed-head.compact .feed-head-actions .tool-btn,
-.app-shell:not(.win-overlay) .feed-head.compact .feed-head-actions .app-menu-trigger {
-  width: 24px;
-  height: 24px;
-  border-radius: 4.8px;
-}
-.app-shell:not(.win-overlay) .feed-head.compact .feed-head-actions .app-menu-trigger {
-  font-size: 12px;
-}
-.app-shell:not(.win-overlay) .feed-head.compact .feed-head-actions svg {
-  width: 13.6px;
-  height: 13.6px;
-  top: 0.31px;
+  transform: translateY(-14.5px) scale(0.8);
 }
 .app-shell:not(.win-overlay) .feed-head.compact {
   height: calc(var(--compact-top) * 2 + 24px);
@@ -2112,8 +2105,9 @@ body.splitter-idle .splitter { cursor: default !important; }
   justify-content: flex-start;
 }
 .app-shell:not(.win-overlay) .pane-head.compact {
-  /* Mirrors the content height at 80% scale: insets + gap + title line box. */
-  height: calc(59px + 1.0752em);
+  /* Same definite height as Windows so the collapse does not recompute an
+     em-based height against the user's article font size on every frame. */
+  height: var(--compact-head-height);
 }
 .app-shell .pane-head.compact .pane-title {
   margin-bottom: 8.6px;
@@ -2177,21 +2171,15 @@ body.splitter-idle .splitter { cursor: default !important; }
   justify-content: flex-start;
   text-align: left;
 }
+/* Keep the reading actions centred on the compressed source/date row on both
+   platforms: no large negative margin-top, no height collapse to 0 and no
+   align-self jump during the 0.26s collapse. */
 .app-shell .reading-head.compact .reading-actions {
   grid-column: 2;
   grid-row: 2;
-  align-self: start;
-  height: 0;
-  gap: 4.8px;
-  /* 24px buttons centred on the title line: 14px inset + half a 0.8-scale
-     title line box minus half the button, measured from the second row. */
-  margin-top: calc(var(--reading-title-size, 19px) * -0.56 - 20px);
-}
-/* Windows: keep the three reading actions on the compressed source/date row
-   (below the title), centred with that row instead of rising onto the title. */
-.app-shell.win-overlay .reading-head.compact .reading-actions {
   align-self: center;
   height: 24px;
+  gap: 4.8px;
   margin-top: 0;
 }
 .app-shell .reading-head.compact .reading-actions .tool-btn.reading-action {

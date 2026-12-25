@@ -56,12 +56,17 @@ function ReadingHeader({
     const head = containerRef?.current;
     const title = titleRef.current;
     if (!head || !title) return;
+    let lastWidth = -1;
     const measure = () => {
+      // Only a width change can affect whether the title wraps. The header's
+      // height animates on scroll, so ignoring height-only ResizeObserver
+      // notifications avoids a forced synchronous layout on every frame.
+      const width = head.clientWidth;
+      if (width === lastWidth) return;
+      lastWidth = width;
       const style = getComputedStyle(head);
       const available =
-        head.clientWidth -
-        parseFloat(style.paddingLeft) -
-        parseFloat(style.paddingRight);
+        width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
       const previous = title.style.whiteSpace;
       title.style.whiteSpace = "nowrap";
       const needed = title.scrollWidth;

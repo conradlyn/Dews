@@ -52,8 +52,11 @@ function ReadingPane({
       const doc = frame.contentDocument;
       const win = frame.contentWindow;
       if (!doc || !win || !doc.body) return;
+      let lastPad = -1;
       const pad = () => {
         const height = Math.ceil(head.getBoundingClientRect().height);
+        if (height === lastPad) return;
+        lastPad = height;
         doc.documentElement.style.setProperty("--dews-header-height", `${height}px`);
         doc.body.style.paddingTop = `${height + 8}px`;
       };
