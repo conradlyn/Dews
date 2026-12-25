@@ -40,4 +40,4 @@
 
 ## 许可证
 
-[MIT + NO CLAUDE License](LICENSE) — 源码可用许可证，非 OSI 开源许可证。
+[MIT + No Capture License (MITNC-1.1)](LICENSE) — 源码可用许可证，非 OSI 开源许可证。
