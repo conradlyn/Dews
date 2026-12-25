@@ -2052,18 +2052,32 @@ body.splitter-idle .splitter { cursor: default !important; }
   --compact-head-height: 73px;
 }
 
-/* Feed pane (macOS): the whole control group moves and scales as ONE
-   compositor transform while the slot's padding stays fixed. Previously the
-   slot padding and each button's width/height/svg/font-size animated as
-   separate layout properties, forcing a full header relayout on every frame
-   of the 0.26s collapse on WKWebView. The end state is identical: 30px ->
-   24px (80%), centre 43.5px -> 26px, anchored from the top right. */
-.app-shell:not(.win-overlay) .feed-head-actions {
-  transform-origin: top right;
-  transition: transform 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
+/* Feed pane (macOS): the two controls shrink to 80% and tuck up against the
+   window top. The move (slot padding-top) and the size (width/height/svg/
+   font-size/gap) are all layout transitions, the same mechanism the article
+   list and Windows feed buttons use, so they advance in the same frames and
+   read as one natural motion. A compositor transform here ran on a separate
+   timeline from the header's height/padding collapse and snapped when the
+   layer was re-rasterised, which looked like a two-step shrink. */
+.app-shell:not(.win-overlay) .feed-head.compact .feed-menu-slot {
+  padding-top: var(--compact-top);
 }
 .app-shell:not(.win-overlay) .feed-head.compact .feed-head-actions {
-  transform: translateY(-14.5px) scale(0.8);
+  gap: 4.8px;
+}
+.app-shell:not(.win-overlay) .feed-head.compact .feed-head-actions .tool-btn,
+.app-shell:not(.win-overlay) .feed-head.compact .feed-head-actions .app-menu-trigger {
+  width: 24px;
+  height: 24px;
+  border-radius: 4.8px;
+}
+.app-shell:not(.win-overlay) .feed-head.compact .feed-head-actions .app-menu-trigger {
+  font-size: 12px;
+}
+.app-shell:not(.win-overlay) .feed-head.compact .feed-head-actions svg {
+  width: 13.6px;
+  height: 13.6px;
+  top: 0.31px;
 }
 .app-shell:not(.win-overlay) .feed-head.compact {
   height: calc(var(--compact-top) * 2 + 24px);
