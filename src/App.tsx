@@ -19,6 +19,8 @@ import ReadingPane from "./components/ReadingPane";
 import SearchDialog from "./components/SearchDialog";
 import SettingsDialog from "./components/SettingsDialog";
 import WindowsTitleBar from "./components/WindowsTitleBar";
+import { modKeyAction, singleKeyAction } from "./shortcuts";
+import type { KeyInput } from "./shortcuts";
 import type {
   AppData,
   AppSettings,
@@ -45,6 +47,47 @@ const OPEN_SETTINGS_EVENT = "dews://open-settings";
 const SYNC_EVENT = "dews://sync";
 
 type SyncStage = "subscriptions" | "articles" | "done";
+type PaneFocus = "feed" | "list" | "reading";
+
+function sameScope(a: Scope, b: Scope): boolean {
+  if (a.type !== b.type) return false;
+  if ("id" in a && "id" in b) return a.id === b.id;
+  return true;
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el || typeof el.closest !== "function") return false;
+  if (el.isContentEditable) return true;
+  return !!el.closest("input, textarea, select, [contenteditable='true'], [contenteditable='']");
+}
+
+/** Which pane currently holds keyboard focus (null when focus is on the body). */
+function activePane(): PaneFocus | null {
+  const active = document.activeElement as HTMLElement | null;
+  if (!active || active === document.body) return null;
+  if (active.classList.contains("reading-frame") || active.closest(".reading-pane")) {
+    return "reading";
+  }
+  if (active.closest(".article-pane")) return "list";
+  if (active.closest(".feed-pane")) return "feed";
+  return null;
+}
+
+function focusPane(pane: PaneFocus): void {
+  if (pane === "reading") {
+    const frame = document.querySelector<HTMLIFrameElement>(".reading-frame");
+    try {
+      frame?.contentWindow?.focus();
+    } catch {
+      // Cross-origin frames cannot be focused from here; ignore.
+    }
+    return;
+  }
+  const selector = pane === "feed" ? ".feed-pane > .scroll" : ".article-pane > .scroll";
+  document.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
+}
+
 interface SyncState {
   stage: SyncStage;
   plan: SyncPlan | null;
@@ -81,6 +124,9 @@ export default function App() {
   const [version, setVersion] = useState("");
   const [update, setUpdate] = useState<UpdateState>({ status: "idle" });
   const [searchOpen, setSearchOpen] = useState(false);
+  // Unread count awaiting confirmation before the single-key "mark all read"
+  // shortcut clears the list; null when no dialog is open.
+  const [markAllConfirm, setMarkAllConfirm] = useState<number | null>(null);
   const [isWindows, setIsWindows] = useState(false);
   const [feedScrolled, setFeedScrolled] = useState(false);
   const [listScrolled, setListScrolled] = useState(false);
@@ -494,6 +540,29 @@ export default function App() {
           ? "星标"
           : "";
 
+  // Scope cycle for the [ / ] shortcuts, in the same order the feed pane
+  // renders: smart views, then each visible group followed by its feeds, then
+  // ungrouped feeds.
+  const shortcutScopes = useMemo<Scope[]>(() => {
+    if (!data) return [];
+    const list: Scope[] = [{ type: "all" }, { type: "unread" }, { type: "starred" }];
+    const visibleGroups = accountGroups.filter((g) =>
+      accountFeeds.some((f) => f.group_id === g.id),
+    );
+    for (const group of visibleGroups) {
+      list.push({ type: "group", id: group.id });
+      for (const feed of accountFeeds.filter((f) => f.group_id === group.id)) {
+        list.push({ type: "feed", id: feed.id });
+      }
+    }
+    for (const feed of accountFeeds.filter(
+      (f) => !f.group_id || !accountGroups.some((g) => g.id === f.group_id),
+    )) {
+      list.push({ type: "feed", id: feed.id });
+    }
+    return list;
+  }, [data, accountFeeds, accountGroups]);
+
   // Context menus are drawn by the app: the webview menu only offers refresh,
   // print and view-source, none of which belong in a reader. The feed pane
   // keeps its own menu, the article list gets read/star/link actions and the
@@ -884,6 +953,23 @@ export default function App() {
     });
   }, [notify, refresh]);
 
+  const setArticleRead = useCallback((article: Article, read: boolean) => {
+    setData((current) =>
+      current
+        ? {
+            ...current,
+            articles: current.articles.map((a) =>
+              a.id === article.id ? { ...a, is_read: read } : a,
+            ),
+          }
+        : current,
+    );
+    void api.markArticle(article.id, read).catch((e) => {
+      notify(String(e), true);
+      void refresh();
+    });
+  }, [notify, refresh]);
+
   // Mark the current visible list as read in one backend call. The Rust side
   // queues remote marks instead of raising a toast per article.
   const markAllRead = useCallback(() => {
@@ -1237,6 +1323,234 @@ export default function App() {
     }
   };
 
+  // Keyboard shortcuts. The handler returns true when it consumed the key so
+  // the window listener can preventDefault (blocking WebView defaults such as
+  // Ctrl+R reload). Reading-iframe keys are forwarded as "dews://shortcut"
+  // messages and run through the same handler.
+  const handleShortcut = useCallback(
+    (input: KeyInput): boolean => {
+      const modalOpen =
+        dialog !== null ||
+        searchOpen ||
+        editingFeed !== null ||
+        contextMenu !== null ||
+        markAllConfirm !== null ||
+        !!document.querySelector(".app-menu-popover, .feed-context-menu");
+      if (modalOpen) return false;
+
+      const mod = modKeyAction(input);
+      if (mod) {
+        switch (mod) {
+          case "search":
+            setSearchOpen(true);
+            return true;
+          case "settings":
+            setDialog("settings");
+            return true;
+          case "addFeed":
+            openAddFeed();
+            return true;
+          case "sync":
+            if (!busy) void runSync();
+            return true;
+          case "filterAll":
+            patchSettings({ filter: "all" });
+            return true;
+          case "filterUnread":
+            patchSettings({ filter: "unread" });
+            return true;
+          case "filterRead":
+            patchSettings({ filter: "read" });
+            return true;
+        }
+      }
+
+      const action = singleKeyAction(input);
+      if (!action) return false;
+      const index = selectedId ? articles.findIndex((a) => a.id === selectedId) : -1;
+      switch (action) {
+        case "next":
+        case "prev": {
+          const target = action === "next" ? index + 1 : index < 0 ? 0 : index - 1;
+          const article = articles[target];
+          if (article) handleSelect(article.id);
+          return true;
+        }
+        case "nextUnread": {
+          const next = articles.slice(index + 1).find((a) => !a.is_read);
+          if (next) handleSelect(next.id);
+          else if (articles.some((a) => !a.is_read)) notify("已没有更多未读文章");
+          else notify("当前列表没有未读文章");
+          return true;
+        }
+        case "toggleRead":
+          if (selected) setArticleRead(selected, !selected.is_read);
+          return true;
+        case "toggleStar":
+          if (selected) toggleStar(selected);
+          return true;
+        case "markAllRead": {
+          const unread = articles.filter((a) => !a.is_read).length;
+          if (unread === 0) notify("当前列表没有未读文章");
+          else setMarkAllConfirm(unread);
+          return true;
+        }
+        case "openOriginal":
+          if (selected) {
+            if (selected.link) openOriginal(selected.link);
+            else notify("当前文章没有原文链接");
+          }
+          return true;
+        case "fetchFullText":
+          if (selected) {
+            if (!selected.link) notify("当前文章没有原文链接");
+            else if (fullTextFetchedIds.has(selected.id)) notify("已获取全文");
+            else if (!fetchingId) void fetchFullText(selected);
+          }
+          return true;
+        case "toggleGallery":
+          if (selected && articleLayout?.autoGallery) void toggleGallery(selected);
+          return true;
+        case "prevScope":
+        case "nextScope": {
+          if (shortcutScopes.length === 0) return true;
+          const current = shortcutScopes.findIndex((s) => sameScope(s, scope));
+          const step = action === "nextScope" ? 1 : -1;
+          const nextIndex =
+            (current + step + shortcutScopes.length) % shortcutScopes.length;
+          setScope(shortcutScopes[nextIndex]);
+          return true;
+        }
+        case "sync":
+          if (!busy) void runSync();
+          return true;
+        case "focusLeft":
+        case "focusRight": {
+          const order: PaneFocus[] = ["feed", "list", "reading"];
+          const current = activePane();
+          let target: PaneFocus;
+          if (current === null) {
+            target = action === "focusRight" ? "list" : "feed";
+          } else {
+            const nextIndex = order.indexOf(current) + (action === "focusRight" ? 1 : -1);
+            if (nextIndex < 0 || nextIndex >= order.length) return true;
+            target = order[nextIndex];
+          }
+          focusPane(target);
+          return true;
+        }
+        case "pageDown":
+        case "pageUp": {
+          const frame = document.querySelector<HTMLIFrameElement>(".reading-frame");
+          try {
+            const win = frame?.contentWindow;
+            if (!win) return false;
+            const step = Math.max(120, Math.round(win.innerHeight * 0.85));
+            win.scrollBy({ top: action === "pageDown" ? step : -step, behavior: "smooth" });
+            return true;
+          } catch {
+            return false;
+          }
+        }
+      }
+    },
+    [
+      dialog,
+      searchOpen,
+      editingFeed,
+      contextMenu,
+      markAllConfirm,
+      busy,
+      selectedId,
+      selected,
+      articles,
+      handleSelect,
+      setArticleRead,
+      toggleStar,
+      markAllRead,
+      openOriginal,
+      fetchFullText,
+      fullTextFetchedIds,
+      fetchingId,
+      articleLayout,
+      toggleGallery,
+      shortcutScopes,
+      scope,
+      runSync,
+      openAddFeed,
+      patchSettings,
+      notify,
+    ],
+  );
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      const target = event.target as HTMLElement | null;
+      if (modKeyAction(event)) {
+        // Always swallow Cmd/Ctrl combos we own, even while a dialog is open:
+        // otherwise WebView2 falls back to reload (Ctrl+R) or find (Ctrl+F).
+        event.preventDefault();
+        handleShortcut(event);
+        return;
+      }
+      if (isEditableTarget(target)) return;
+      const action = singleKeyAction(event);
+      if (!action) return;
+      // Up/down arrows scroll the feed list natively while it holds focus.
+      if (
+        (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+        target?.closest?.(".feed-pane")
+      ) {
+        return;
+      }
+      if (handleShortcut(event)) event.preventDefault();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleShortcut]);
+
+  // Shortcuts pressed inside the reading iframe are forwarded here.
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      const payload = event.data as
+        | {
+            type?: string;
+            key?: string;
+            shiftKey?: boolean;
+            metaKey?: boolean;
+            ctrlKey?: boolean;
+            altKey?: boolean;
+          }
+        | null;
+      if (!payload || payload.type !== "dews://shortcut" || typeof payload.key !== "string") {
+        return;
+      }
+      handleShortcut({
+        key: payload.key,
+        shiftKey: !!payload.shiftKey,
+        metaKey: !!payload.metaKey,
+        ctrlKey: !!payload.ctrlKey,
+        altKey: !!payload.altKey,
+      });
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [handleShortcut]);
+
+  // Escape cancels the mark-all-read confirmation opened by the "A" shortcut.
+  useEffect(() => {
+    if (markAllConfirm === null) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setMarkAllConfirm(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [markAllConfirm]);
+
   if (!data) {
     return <div className="loading">正在加载 Dews…</div>;
   }
@@ -1554,6 +1868,44 @@ export default function App() {
           items={contextMenu.items}
           onClose={() => setContextMenu(null)}
         />
+      )}
+
+      {markAllConfirm !== null && (
+        <div className="modal-backdrop" onMouseDown={() => setMarkAllConfirm(null)}>
+          <div className="modal narrow" onMouseDown={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <span>全部标为已读</span>
+              <button
+                className="modal-close"
+                onClick={() => setMarkAllConfirm(null)}
+                title="关闭"
+                aria-label="关闭"
+              >
+                ×
+              </button>
+            </div>
+            <div className="modal-body">
+              <p style={{ margin: 0, lineHeight: 1.6 }}>
+                将当前列表的 {markAllConfirm} 篇未读文章全部标为已读？
+              </p>
+            </div>
+            <div className="modal-foot">
+              <button className="tool-btn" onClick={() => setMarkAllConfirm(null)}>
+                取消
+              </button>
+              <button
+                className="tool-btn primary"
+                autoFocus
+                onClick={() => {
+                  setMarkAllConfirm(null);
+                  markAllRead();
+                }}
+              >
+                全部已读
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {toast && (

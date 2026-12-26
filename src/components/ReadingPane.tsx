@@ -1,5 +1,7 @@
 import { memo, useCallback, useEffect, useRef } from "react";
 import type { AppSettings, Article } from "../types";
+import { modKeyAction, singleKeyAction } from "../shortcuts";
+import type { KeyInput } from "../shortcuts";
 import ReadingHeader from "./ReadingHeader";
 
 interface Props {
@@ -88,10 +90,49 @@ function ReadingPane({
         );
       };
       doc.addEventListener("contextmenu", onContextMenu);
+      // Keys pressed while the article iframe has focus never reach the app
+      // window, so forward the shortcut keys to the parent. Space and the
+      // up/down arrows stay native so the article still scrolls normally.
+      const onKeyDown = (event: KeyboardEvent) => {
+        const input: KeyInput = {
+          key: event.key,
+          shiftKey: event.shiftKey,
+          metaKey: event.metaKey,
+          ctrlKey: event.ctrlKey,
+          altKey: event.altKey,
+          isComposing: event.isComposing,
+        };
+        const mod = modKeyAction(input);
+        const action = mod ? null : singleKeyAction(input);
+        if (!mod && !action) return;
+        if (!mod) {
+          if (action === "pageDown" || action === "pageUp") return;
+          if (
+            (action === "next" || action === "prev") &&
+            (event.key === "ArrowUp" || event.key === "ArrowDown")
+          ) {
+            return;
+          }
+        }
+        event.preventDefault();
+        win.parent.postMessage(
+          {
+            type: "dews://shortcut",
+            key: event.key,
+            shiftKey: event.shiftKey,
+            metaKey: event.metaKey,
+            ctrlKey: event.ctrlKey,
+            altKey: event.altKey,
+          },
+          "*",
+        );
+      };
+      doc.addEventListener("keydown", onKeyDown);
       cleanupRef.current = () => {
         ro.disconnect();
         win.removeEventListener("scroll", onScroll);
         doc.removeEventListener("contextmenu", onContextMenu);
+        doc.removeEventListener("keydown", onKeyDown);
       };
     } catch {
       // Cross-origin srcDoc: leave the header in its normal state.

@@ -222,6 +222,36 @@ function ArticleList({
 
   const visible = useMemo(() => articles.slice(0, limit), [articles, limit]);
 
+  // Keep the selected row mounted and visible when selection moves by
+  // keyboard (J/K/N) past the rendered window. Only reacts to a selection
+  // change so sync-driven list refreshes never yank the scroll position back.
+  const limitRef = useRef(limit);
+  limitRef.current = limit;
+  const articlesRef = useRef(articles);
+  articlesRef.current = articles;
+  useEffect(() => {
+    if (!selectedId) return;
+    const list = articlesRef.current;
+    const index = list.findIndex((a) => a.id === selectedId);
+    if (index < 0) return;
+    if (index >= limitRef.current) {
+      setLimit(Math.min(list.length, index + 1));
+    }
+    let raf2 = 0;
+    const raf = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        const row = scrollRef.current?.querySelector<HTMLElement>(
+          `[data-article-id="${CSS.escape(selectedId)}"]`,
+        );
+        row?.scrollIntoView({ block: "nearest" });
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf);
+      cancelAnimationFrame(raf2);
+    };
+  }, [selectedId]);
+
   return (
     <section
       className="article-pane"
@@ -230,7 +260,7 @@ function ArticleList({
         fontSize: settings.article_font_size,
       }}
     >
-      <div className="scroll" ref={scrollRef} onScroll={onScroll}>
+      <div className="scroll" ref={scrollRef} tabIndex={-1} onScroll={onScroll}>
         {headerSlot}
         {visible.map((article, index) => {
           const thumbUrl = secureThumbUrl(article.thumbnail_url);

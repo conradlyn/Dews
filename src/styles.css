@@ -2205,3 +2205,30 @@ body.splitter-idle .splitter { cursor: default !important; }
   width: 12.8px;
   height: 12.8px;
 }
+
+/* Keyboard focus targets for the feed list and article list (←/→ shortcuts):
+   focusable for native PageUp/PageDown scrolling, but without a focus ring. */
+.feed-pane > .scroll:focus,
+.article-pane > .scroll:focus {
+  outline: none;
+}
+
+/* Shortcut cheat sheet in Settings → 快捷键. */
+.shortcut-row {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--border-soft);
+  font-size: 12.5px;
+}
+.shortcut-keys {
+  flex: 0 0 168px;
+  color: var(--fg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+.shortcut-label {
+  color: var(--muted);
+  line-height: 1.5;
+}

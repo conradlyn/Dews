@@ -288,6 +288,7 @@ function FeedPane({
       </div>
       <div
         className="scroll"
+        tabIndex={-1}
         onScroll={(event) => {
           const next = event.currentTarget.scrollTop > SCROLL_THRESHOLD;
           setScrolled(next);

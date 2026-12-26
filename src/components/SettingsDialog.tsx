@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { api } from "../api";
+import { SHORTCUT_SHEET } from "../shortcuts";
 import type {
   Account,
   AccountKind,
@@ -10,11 +11,20 @@ import type {
   UpdateState,
 } from "../types";
 
-type Category = "appearance" | "reading" | "filters" | "feeds" | "sync" | "data" | "about";
+type Category =
+  | "appearance"
+  | "reading"
+  | "shortcuts"
+  | "filters"
+  | "feeds"
+  | "sync"
+  | "data"
+  | "about";
 
 const CATEGORIES: { id: Category; label: string }[] = [
   { id: "appearance", label: "外观与字体" },
   { id: "reading", label: "阅读" },
+  { id: "shortcuts", label: "快捷键" },
   { id: "filters", label: "过滤规则" },
   { id: "feeds", label: "订阅管理" },
   { id: "sync", label: "账户与同步" },
@@ -1255,6 +1265,25 @@ export default function SettingsDialog({
                       </button>
                     </div>
                   )}
+                </>
+              )}
+
+              {category === "shortcuts" && (
+                <>
+                  <p className="about-hint span-all" style={{ margin: 0 }}>
+                    单键快捷键在输入框、下拉框或对话框聚焦时不生效；焦点在阅读区内时同样可用（空格与上下方向键保留为正文滚动）。
+                  </p>
+                  {SHORTCUT_SHEET.map((section) => (
+                    <Fragment key={section.group}>
+                      <div className="group-title">{section.group}</div>
+                      {section.items.map(([keys, label]) => (
+                        <div key={keys} className="shortcut-row span-all">
+                          <span className="shortcut-keys">{keys}</span>
+                          <span className="shortcut-label">{label}</span>
+                        </div>
+                      ))}
+                    </Fragment>
+                  ))}
                 </>
               )}
 
