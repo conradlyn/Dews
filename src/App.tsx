@@ -1623,6 +1623,7 @@ export default function App() {
           scope={scope}
           articles={articles}
           selectedId={selectedId}
+          searchQuery={query}
           onSelect={handleSelect}
           onToggleStar={toggleStar}
           onScrolledChange={setListScrolled}

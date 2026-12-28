@@ -666,6 +666,10 @@ button:hover:not(:disabled) svg { color: var(--icon-hover); }
   transition: gap 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 .article-pane { width: var(--article-width, 404px); }
+/* The article list virtualizes its rows and compensates scrollTop itself when
+   newly measured rows above the viewport differ from their estimate. Disable
+   the browser's own scroll anchoring so the two adjustments never stack. */
+.article-pane > .scroll { overflow-anchor: none; }
 
 .reading-pane {
   position: relative;
@@ -1093,11 +1097,13 @@ body.splitter-idle .splitter { cursor: default !important; }
   from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: translateY(0); }
 }
-.article-row {
+/* Only rows mounted by a scope/filter change rise in; rows mounted later
+   while scrolling the windowed list appear without replaying the animation. */
+.article-row.enter {
   animation: row-rise 0.72s cubic-bezier(0.25, 0.8, 0.25, 1) both;
 }
 @media (prefers-reduced-motion: reduce) {
-  .article-row, .reading-head, .reading-frame { animation: none; }
+  .article-row.enter, .reading-head, .reading-frame { animation: none; }
 }
 
 .article-row {
@@ -1107,15 +1113,10 @@ body.splitter-idle .splitter { cursor: default !important; }
   cursor: pointer;
   border-left: 3px solid transparent;
   user-select: none;
-  /* Skip layout/paint for the thousands of offscreen rows. */
-  content-visibility: auto;
-  contain-intrinsic-size: auto 88px;
-}
-.load-more {
-  padding: 14px 12px;
-  text-align: center;
-  color: var(--muted);
-  font-size: 12px;
+  /* The list only mounts rows around the viewport (see ArticleList.tsx), so
+     rows need no content-visibility: auto. Keeping every mounted row fully
+     laid out lets the window measure real heights and keeps header layout
+     animations independent of library size. */
 }
 .article-row.selected,
 .article-row.selected:hover {
@@ -1203,7 +1204,6 @@ body.splitter-idle .splitter { cursor: default !important; }
   flex-wrap: wrap;
   flex-direction: column;
   gap: 7px;
-  contain-intrinsic-size: auto 260px;
 }
 .article-row.thumb-large .thumb {
   width: 100%;

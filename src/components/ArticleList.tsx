@@ -1,4 +1,12 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { CSSProperties, ReactNode } from "react";
 import type { AppData, Article, Scope } from "../types";
 
@@ -7,6 +15,8 @@ interface Props {
   scope: Scope;
   articles: Article[];
   selectedId: string | null;
+  /** Active search term; changing it resets the scroll position. */
+  searchQuery?: string;
   onSelect: (id: string) => void;
   onToggleStar: (article: Article) => void;
   onScrolledChange: (scrolled: boolean) => void;
@@ -14,7 +24,10 @@ interface Props {
 }
 
 const THUMB_PX: Record<number, number> = { 1: 48, 2: 72, 3: 104 };
-const PAGE_SIZE = 150;
+/** Extra list height rendered above and below the viewport, in CSS pixels. */
+const OVERSCAN = 700;
+/** Rows that play the rise-in animation after a scope/filter change. */
+const ENTER_ROWS = 16;
 
 // WKWebView's App Transport Security blocks plain HTTP and protocol-relative
 // images. Upgrade them to HTTPS so list thumbnails load directly; https
@@ -63,13 +76,14 @@ interface RowProps {
   thumbUrl: string | null;
   showThumb: boolean;
   look: RowLook;
+  animate: boolean;
   onSelect: (id: string) => void;
   onToggleStar: (article: Article) => void;
   onThumbError: (id: string) => void;
 }
 
 // Selecting or marking an article read changes two rows at most; memo keeps
-// the other 150+ mounted rows from re-rendering their whole subtree.
+// the other mounted rows from re-rendering their whole subtree.
 const ArticleRow = memo(function ArticleRow({
   article,
   selected,
@@ -78,6 +92,7 @@ const ArticleRow = memo(function ArticleRow({
   thumbUrl,
   showThumb,
   look,
+  animate,
   onSelect,
   onToggleStar,
   onThumbError,
@@ -98,11 +113,11 @@ const ArticleRow = memo(function ArticleRow({
   );
   return (
     <article
-      className={`article-row${article.is_read ? " read" : ""}${selected ? " selected" : ""}${largeThumb ? " thumb-large" : ""}`}
+      className={`article-row${article.is_read ? " read" : ""}${selected ? " selected" : ""}${largeThumb ? " thumb-large" : ""}${animate ? " enter" : ""}`}
       data-article-id={article.id}
       style={
         {
-          animationDelay: `${Math.min(index, 9) * 52}ms`,
+          animationDelay: animate ? `${Math.min(index, 9) * 52}ms` : undefined,
           "--title-fs": `${look.titleFontSize}px`,
         } as CSSProperties
       }
@@ -152,11 +167,64 @@ const ArticleRow = memo(function ArticleRow({
   );
 });
 
+/**
+ * Height of a row before it has ever been measured, derived from the same
+ * settings the row renders with. Only affects the size of unvisited regions
+ * of the scrollbar; once a row mounts its real height replaces this.
+ */
+function estimateRowHeight(article: Article, look: RowLook, paneWidth: number): number {
+  const fs = look.titleFontSize;
+  const titleH = fs * 1.4 * 2 + 5; // up to two title lines + margin
+  const metaH = 11 * 1.4 + 5; // meta line + margin
+  const snippetH = look.showSnippet ? look.summaryLines * fs * 1.5 : 0;
+  const padding = 22; // 11px top + 11px bottom
+  if (look.largeThumb && secureThumbUrl(article.thumbnail_url)) {
+    const imageW = Math.max(0, paneWidth - 27); // 24px row padding + 3px border
+    const imageH = Math.min(190, (imageW * 9) / 16);
+    return padding + imageH + 7 + titleH + metaH + snippetH;
+  }
+  const textH = padding + titleH + metaH + snippetH;
+  return Math.max(textH, look.thumbPx > 0 ? look.thumbPx + padding : 0);
+}
+
+/**
+ * Row indices [start, end) covering the vertical band [y0, y1) of the list,
+ * using the prefix-sum offsets array.
+ */
+function rangeFor(
+  offsets: Float64Array,
+  count: number,
+  y0: number,
+  y1: number,
+): { start: number; end: number } {
+  if (count === 0) return { start: 0, end: 0 };
+  // First row whose bottom edge is below y0.
+  let lo = 0;
+  let hi = count;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (offsets[mid + 1] <= y0) lo = mid + 1;
+    else hi = mid;
+  }
+  const start = Math.min(lo, count - 1);
+  // First row whose top edge is at or past y1.
+  lo = start;
+  hi = count;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (offsets[mid] < y1) lo = mid + 1;
+    else hi = mid;
+  }
+  const end = Math.min(count, Math.max(start + 1, lo));
+  return { start, end };
+}
+
 function ArticleList({
   data,
   scope,
   articles,
   selectedId,
+  searchQuery,
   onSelect,
   onToggleStar,
   onScrolledChange,
@@ -166,16 +234,27 @@ function ArticleList({
   const thumbPx = THUMB_PX[settings.thumbnail_size] ?? 0;
   const showSnippet = settings.summary_lines > 0;
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const [limit, setLimit] = useState(PAGE_SIZE);
   const [failedThumbs, setFailedThumbs] = useState<Set<string>>(() => new Set());
+  const [paneWidth, setPaneWidth] = useState(0);
+  const [range, setRange] = useState({ start: 0, end: 0 });
+  const [measureVersion, setMeasureVersion] = useState(0);
+  const [animateIn, setAnimateIn] = useState(true);
 
-  // Reset the rendered window whenever the visible article set changes, so a
-  // new scope/filter starts fast instead of inheriting a huge previous limit.
-  const scopeKey = `${scope.type}:${"id" in scope ? scope.id : ""}|${settings.filter}|${articles.length}`;
+  // Only a change of scope, filter or search resets the list. Deliberately
+  // not keyed on the article count: a background sync that appends articles
+  // must not remount every row or yank the reader back to the top.
+  const scopeKey = `${scope.type}:${"id" in scope ? scope.id : ""}|${settings.filter}|${searchQuery ?? ""}`;
+
   useEffect(() => {
-    setLimit(PAGE_SIZE);
-    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    const el = scrollRef.current;
+    if (el) el.scrollTop = 0;
+    setRange({ start: 0, end: 0 });
     onScrolledChange(false);
+    setAnimateIn(true);
+    // Let the rise-in animation finish (0.72s + 9 * 52ms stagger) before
+    // detaching the class so rows mounted later while scrolling stay still.
+    const timer = window.setTimeout(() => setAnimateIn(false), 1400);
+    return () => window.clearTimeout(timer);
   }, [scopeKey, onScrolledChange]);
 
   const feedById = useMemo(
@@ -208,34 +287,141 @@ function ArticleList({
     setFailedThumbs((prev) => (prev.has(id) ? prev : new Set(prev).add(id)));
   }, []);
 
-  // Incrementally reveal rows as the user nears the bottom. Rendering all
-  // 7000+ rows at once creates tens of thousands of DOM nodes and freezes the
-  // WebView on launch; this keeps the initial mount bounded.
-  const onScroll = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    onScrolledChange(el.scrollTop > 24);
-    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 600) {
-      setLimit((prev) => Math.min(prev + PAGE_SIZE, articles.length));
+  // Measured row heights, keyed by article id. A new map (dropping every
+  // measurement) is created whenever the row look or pane width changes,
+  // because both alter how text wraps and how tall a row is.
+  const heights = useMemo(() => new Map<string, number>(), [look, paneWidth]);
+
+  // Prefix sums of row heights. Rows never rendered use the estimate above;
+  // mounted rows contribute their measured height, so the scrollbar and the
+  // spacer heights stay exact for everything the reader has seen.
+  const offsets = useMemo(() => {
+    const count = articles.length;
+    const out = new Float64Array(count + 1);
+    const width = paneWidth > 0 ? paneWidth : 404;
+    let acc = 0;
+    for (let i = 0; i < count; i++) {
+      const article = articles[i];
+      const measured = heights.get(article.id);
+      acc += measured !== undefined ? measured : estimateRowHeight(article, look, width);
+      out[i + 1] = acc;
     }
-  };
+    return out;
+    // measureVersion invalidates the memo after `heights` is mutated in place.
+  }, [articles, heights, look, paneWidth, measureVersion]);
 
-  const visible = useMemo(() => articles.slice(0, limit), [articles, limit]);
-
-  // Keep the selected row mounted and visible when selection moves by
-  // keyboard (J/K/N) past the rendered window. Only reacts to a selection
-  // change so sync-driven list refreshes never yank the scroll position back.
-  const limitRef = useRef(limit);
-  limitRef.current = limit;
+  const stickBottomRef = useRef(false);
   const articlesRef = useRef(articles);
   articlesRef.current = articles;
+  const offsetsRef = useRef(offsets);
+  offsetsRef.current = offsets;
+  const rangeRef = useRef(range);
+  rangeRef.current = range;
+
+  const updateRange = useCallback((scrollTop: number, viewHeight: number) => {
+    const next = rangeFor(
+      offsetsRef.current,
+      articlesRef.current.length,
+      scrollTop - OVERSCAN,
+      scrollTop + viewHeight + OVERSCAN,
+    );
+    const cur = rangeRef.current;
+    if (cur.start !== next.start || cur.end !== next.end) {
+      rangeRef.current = next;
+      setRange(next);
+    }
+  }, []);
+
+  // Recompute the window before paint whenever the offsets change (new
+  // articles, new measurements, width change) so no blank frame appears.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (stickBottomRef.current) {
+      // Rows near the bottom turned out taller/shorter than estimated: stay
+      // pinned to the real bottom instead of leaving the last row cut off.
+      stickBottomRef.current = false;
+      el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    }
+    updateRange(el.scrollTop, el.clientHeight);
+  }, [offsets, updateRange]);
+
+  // Measure every mounted row and feed real heights back into the offsets.
+  // Rows above the viewport that turn out taller/shorter than estimated shift
+  // the content below them; compensate with scrollTop so what the reader is
+  // looking at does not jump.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const nodes = el.querySelectorAll<HTMLElement>(".article-row[data-article-id]");
+    if (nodes.length === 0) return;
+    const off = offsetsRef.current;
+    const start = rangeRef.current.start;
+    const scrollTop = el.scrollTop;
+    const head = el.querySelector<HTMLElement>(".pane-head");
+    const headH = head ? head.offsetHeight : 0;
+    const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
+    let changed = false;
+    let deltaAbove = 0;
+    nodes.forEach((node, k) => {
+      const id = node.dataset.articleId;
+      if (!id) return;
+      const h = node.getBoundingClientRect().height;
+      const prev = heights.get(id);
+      const idx = start + k;
+      if (prev === undefined) {
+        heights.set(id, h);
+        changed = true;
+        if (off[idx + 1] + headH <= scrollTop + 1) deltaAbove += h - (off[idx + 1] - off[idx]);
+      } else if (Math.abs(prev - h) > 0.5) {
+        heights.set(id, h);
+        changed = true;
+        if (off[idx + 1] + headH <= scrollTop + 1) deltaAbove += h - prev;
+      }
+    });
+    if (!changed) return;
+    if (atBottom) stickBottomRef.current = true;
+    else if (Math.abs(deltaAbove) > 0.5) el.scrollTop += deltaAbove;
+    setMeasureVersion((v) => v + 1);
+  }, [range, articles, heights, look, failedThumbs]);
+
+  // Keep the window and estimates in sync with the pane's size.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    setPaneWidth(el.clientWidth);
+    const observer = new ResizeObserver(() => {
+      setPaneWidth(el.clientWidth);
+      updateRange(el.scrollTop, el.clientHeight);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [updateRange]);
+
+  // Keep the selected row mounted and visible when selection moves by
+  // keyboard (J/K/N). Only reacts to a selection change so sync-driven list
+  // refreshes never yank the scroll position back.
   useEffect(() => {
     if (!selectedId) return;
     const list = articlesRef.current;
     const index = list.findIndex((a) => a.id === selectedId);
     if (index < 0) return;
-    if (index >= limitRef.current) {
-      setLimit(Math.min(list.length, index + 1));
+    const el = scrollRef.current;
+    if (!el) return;
+    // If the row is outside the mounted window, jump to its estimated offset
+    // first so it mounts; the double rAF then fine-tunes against the real
+    // measured height with the browser's own scrollIntoView.
+    const off = offsetsRef.current;
+    const head = el.querySelector<HTMLElement>(".pane-head");
+    const headH = head ? head.offsetHeight : 0;
+    const top = headH + off[index];
+    const bottom = headH + off[index + 1];
+    const viewTop = el.scrollTop;
+    const viewBottom = viewTop + el.clientHeight;
+    if (top < viewTop - 1 || bottom > viewBottom + 1) {
+      const target = bottom > viewBottom + 1 ? Math.max(0, bottom - el.clientHeight) : top;
+      el.scrollTop = target;
+      updateRange(target, el.clientHeight);
     }
     let raf2 = 0;
     const raf = requestAnimationFrame(() => {
@@ -250,7 +436,24 @@ function ArticleList({
       cancelAnimationFrame(raf);
       cancelAnimationFrame(raf2);
     };
-  }, [selectedId]);
+  }, [selectedId, updateRange]);
+
+  const onScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    onScrolledChange(el.scrollTop > 24);
+    updateRange(el.scrollTop, el.clientHeight);
+  };
+
+  const visible = useMemo(
+    () => articles.slice(range.start, range.end),
+    [articles, range.start, range.end],
+  );
+  const topPad = range.start > 0 ? offsets[range.start] : 0;
+  const bottomPad = Math.max(
+    0,
+    (offsets[articles.length] ?? 0) - (range.end > 0 ? offsets[range.end] : 0),
+  );
 
   return (
     <section
@@ -262,7 +465,9 @@ function ArticleList({
     >
       <div className="scroll" ref={scrollRef} tabIndex={-1} onScroll={onScroll}>
         {headerSlot}
-        {visible.map((article, index) => {
+        {topPad > 0 && <div aria-hidden style={{ height: topPad }} />}
+        {visible.map((article, i) => {
+          const index = range.start + i;
           const thumbUrl = secureThumbUrl(article.thumbnail_url);
           const showThumb = thumbPx > 0 && !!thumbUrl && !failedThumbs.has(article.id);
           return (
@@ -275,15 +480,14 @@ function ArticleList({
               thumbUrl={thumbUrl}
               showThumb={showThumb}
               look={look}
+              animate={animateIn && index < ENTER_ROWS}
               onSelect={onSelect}
               onToggleStar={onToggleStar}
               onThumbError={onThumbError}
             />
           );
         })}
-        {limit < articles.length && (
-          <div className="load-more">已显示 {limit} / {articles.length} 篇，向下滚动加载更多</div>
-        )}
+        {bottomPad > 0 && <div aria-hidden style={{ height: bottomPad }} />}
         {articles.length === 0 && (
           <div className="empty">
             <div className="big">📭</div>
