@@ -1,11 +1,13 @@
-//! Download images found in an extracted article body and inline them as
-//! data URLs. Many sites reject hotlinked images without a Referer, and the
-//! reading pane renders via `srcDoc`, so remote URLs would otherwise break
-//! (or vanish once the app is offline).
+//! Download images found in an extracted article body and store them as
+//! content-addressed files served through Tauri's `dews-img` protocol. Many
+//! sites reject hotlinked images without a Referer, and the reading pane
+//! renders via `srcDoc`, so remote URLs would otherwise break — while base64
+//! data URLs would inflate storage, IPC and WebView memory by ~33%.
 
-use base64::Engine;
 use regex::Regex;
 use std::collections::HashMap;
+use std::io::Write;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -21,6 +23,33 @@ const MAX_TOTAL: usize = 32 * 1024 * 1024;
 const MAX_CONCURRENT_DOWNLOADS: usize = 6;
 /// Fallback request (no Referer) gets a shorter ceiling than the main one.
 const FALLBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
+
+/// Process-wide permit shared by full-text image embedding and on-demand
+/// image repair. Without this, a single article with 40 broken images can
+/// launch 40 concurrent downloads on top of an active full-text fetch.
+pub fn image_download_semaphore() -> &'static Arc<Semaphore> {
+    static SEM: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    SEM.get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS)))
+}
+
+/// Bytes currently in flight for on-demand repairs. Returned to the pool as
+/// soon as an image is encoded, so a long session never accumulates a global
+/// download budget that eventually exhausts itself.
+pub fn global_inflight_bytes() -> &'static AtomicUsize {
+    static BYTES: OnceLock<AtomicUsize> = OnceLock::new();
+    BYTES.get_or_init(|| AtomicUsize::new(0))
+}
+
+struct InflightGuard<'a> {
+    bytes: &'a AtomicUsize,
+    len: usize,
+}
+
+impl Drop for InflightGuard<'_> {
+    fn drop(&mut self) {
+        self.bytes.fetch_sub(self.len, Ordering::AcqRel);
+    }
+}
 
 fn img_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -183,41 +212,165 @@ fn sniff_mime(bytes: &[u8], url: &str, header: Option<&str>) -> Option<String> {
     Some(guessed.to_string())
 }
 
-pub async fn download_image_data_url(
-    client: &reqwest::Client,
-    url: &str,
-    referer: &str,
-    budget: &AtomicUsize,
-) -> Option<String> {
-    download_data_url(client, url, referer, budget).await
+/// URL prefix used by the WebView to load content-addressed local images.
+/// Tauri 2 maps custom schemes to `http://<scheme>.localhost/` on Windows and
+/// `<scheme>://localhost/` on macOS/Linux.
+pub const STORED_IMAGE_PREFIX: &str = if cfg!(target_os = "windows") {
+    "http://dews-img.localhost/"
+} else {
+    "dews-img://localhost/"
+};
+
+pub fn stored_image_url(key: &str) -> String {
+    format!("{STORED_IMAGE_PREFIX}{key}")
 }
 
-async fn download_data_url(
-    client: &reqwest::Client,
-    url: &str,
-    referer: &str,
-    budget: &AtomicUsize,
-) -> Option<String> {
-    if budget.load(Ordering::Relaxed) >= MAX_TOTAL {
+pub fn is_stored_image_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.starts_with("dews-img://")
+        || lower.starts_with("http://dews-img.localhost/")
+        || lower.starts_with("https://dews-img.localhost/")
+}
+
+/// Deterministic content address, independent of Rust's hasher version.
+fn content_key(bytes: &[u8]) -> String {
+    fn fnv1a(bytes: &[u8], seed: u64) -> u64 {
+        let mut h = seed;
+        for &b in bytes {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        h
+    }
+    format!(
+        "{:016x}{:016x}",
+        fnv1a(bytes, 0xcbf29ce484222325),
+        fnv1a(bytes, 0x84222325cbf29ce4)
+    )
+}
+
+fn ext_for_mime(mime: &str) -> Option<&'static str> {
+    match mime {
+        "image/png" => Some("png"),
+        "image/jpeg" => Some("jpg"),
+        "image/gif" => Some("gif"),
+        "image/webp" => Some("webp"),
+        "image/bmp" => Some("bmp"),
+        _ => None,
+    }
+}
+
+/// Store one image under `images_dir`, keyed by its content hash. Identical
+/// images across articles share one file and one atomic write.
+pub fn store_image_bytes(dir: &std::path::Path, mime: &str, bytes: &[u8]) -> Result<String, String> {
+    let ext = ext_for_mime(mime).ok_or_else(|| "不支持的图片格式".to_string())?;
+    let key = format!("{}.{}", content_key(bytes), ext);
+    let path = dir.join(&key);
+    if path.exists() {
+        return Ok(key);
+    }
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    crate::data::store::atomic_write(&path, |w| w.write_all(bytes).map_err(Into::into))?;
+    Ok(key)
+}
+
+/// Delete content-addressed images that are no longer referenced by any
+/// stored article body. Runs once at startup in the background so deleted
+/// articles and failed on-demand repairs do not accumulate on disk forever.
+pub fn gc_unreferenced_images(
+    bodies_dir: &Path,
+    images_dir: &Path,
+    started: std::time::SystemTime,
+) -> usize {
+    fn referenced_keys(bodies_dir: &Path) -> std::collections::HashSet<String> {
+        fn key_re() -> &'static Regex {
+            static RE: OnceLock<Regex> = OnceLock::new();
+            RE.get_or_init(|| {
+                Regex::new(r"(?:dews-img://localhost/|dews-img\.localhost/)([0-9a-f]{32}\.[a-z]+)")
+                    .unwrap()
+            })
+        }
+        let mut keys = std::collections::HashSet::new();
+        let Ok(entries) = std::fs::read_dir(bodies_dir) else {
+            return keys;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            for caps in key_re().captures_iter(&text) {
+                if let Some(m) = caps.get(1) {
+                    keys.insert(m.as_str().to_string());
+                }
+            }
+        }
+        keys
+    }
+
+    let alive = referenced_keys(bodies_dir);
+    let Ok(entries) = std::fs::read_dir(images_dir) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if stored_image_path(images_dir, &name).is_none() || alive.contains(&name) {
+            continue;
+        }
+        let fresh = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|mtime| mtime >= started);
+        if !fresh && std::fs::remove_file(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Validate and resolve a stored image key. Only the exact content-addressed
+/// filename shape is accepted, so request paths cannot escape `images/`.
+pub fn stored_image_path(dir: &std::path::Path, key: &str) -> Option<(std::path::PathBuf, &'static str)> {
+    let (hash, ext) = key.split_once('.')?;
+    if hash.len() != 32 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    if let Some(data) = fetch_image(client, url, Some(referer), budget).await {
-        return Some(data);
-    }
-    // Some image hosts reject a third-party Referer (or require no Referer at
-    // all) even though they allow direct hotlinking. Retry once without it.
-    tokio::time::timeout(FALLBACK_TIMEOUT, fetch_image(client, url, None, budget))
-        .await
-        .ok()
-        .flatten()
+    let mime = match ext {
+        "png" => "image/png",
+        "jpg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        _ => return None,
+    };
+    Some((dir.join(key), mime))
 }
 
-async fn fetch_image(
+fn reserve_inflight(inflight: &AtomicUsize, len: usize) -> Option<InflightGuard<'_>> {
+    loop {
+        let current = inflight.load(Ordering::Acquire);
+        if current.saturating_add(len) > MAX_TOTAL {
+            return None;
+        }
+        if inflight
+            .compare_exchange_weak(current, current + len, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+        {
+            return Some(InflightGuard { bytes: inflight, len });
+        }
+    }
+}
+
+async fn fetch_image_bytes(
     client: &reqwest::Client,
     url: &str,
     referer: Option<&str>,
-    budget: &AtomicUsize,
-) -> Option<String> {
+    inflight: &AtomicUsize,
+) -> Option<(Vec<u8>, String)> {
     let mut request = client.get(url).header(
         reqwest::header::ACCEPT,
         "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
@@ -226,27 +379,72 @@ async fn fetch_image(
         request = request.header(reqwest::header::REFERER, referer);
     }
     let response = request.send().await.ok()?.error_for_status().ok()?;
+    let reserve = response
+        .content_length()
+        .unwrap_or(0)
+        .min(MAX_PER_IMAGE as u64) as usize;
+    let _guard = reserve_inflight(inflight, reserve.max(1))?;
     let mime_header = response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
-    let bytes = response.bytes().await.ok()?;
-    if bytes.is_empty() || bytes.len() > MAX_PER_IMAGE {
+    let bytes = crate::data::http_limit::read_limited_bytes(response, MAX_PER_IMAGE)
+        .await
+        .ok()?;
+    if bytes.is_empty() {
         return None;
     }
     let mime = sniff_mime(&bytes, url, mime_header.as_deref())?;
-    // Only charge the budget once we know the payload is usable, so a failed
-    // first attempt with Referer does not eat into the no-Referer fallback.
-    if budget.fetch_add(bytes.len(), Ordering::Relaxed) + bytes.len() > MAX_TOTAL {
-        return None;
-    }
-    let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    Some(format!("data:{mime};base64,{encoded}"))
+    Some((bytes, mime))
 }
 
-fn rewrite_tag(tag: &str, data_url: &str) -> String {
-    let replacement = format!("src=\"{data_url}\"");
+/// Download and store one image under `images_dir`, returning its local URL.
+/// Shares the global concurrency semaphore and in-flight byte budget with
+/// full-text embedding, so broken images cannot create an unbounded burst.
+pub async fn download_image_ref(
+    client: &reqwest::Client,
+    url: &str,
+    referer: &str,
+    images_dir: &std::path::Path,
+) -> Option<String> {
+    let _permit = image_download_semaphore().clone().acquire_owned().await.ok()?;
+    download_image_ref_unpermitted(client, url, referer, images_dir).await
+}
+
+/// Same as `download_image_ref` for callers that already hold a permit.
+async fn download_image_ref_unpermitted(
+    client: &reqwest::Client,
+    url: &str,
+    referer: &str,
+    images_dir: &std::path::Path,
+) -> Option<String> {
+    let inflight = global_inflight_bytes();
+    if let Some(found) = fetch_image_bytes(client, url, Some(referer), inflight)
+        .await
+        .and_then(|pair| save_image(images_dir, pair))
+    {
+        return Some(found);
+    }
+    // Some image hosts reject a third-party Referer (or require no Referer at
+    // all) even though they allow direct hotlinking. Retry once without it.
+    tokio::time::timeout(
+        FALLBACK_TIMEOUT,
+        fetch_image_bytes(client, url, None, inflight),
+    )
+    .await
+    .ok()
+    .flatten()
+    .and_then(|pair| save_image(images_dir, pair))
+}
+
+fn save_image(dir: &Path, (bytes, mime): (Vec<u8>, String)) -> Option<String> {
+    let key = store_image_bytes(dir, &mime, &bytes).ok()?;
+    Some(stored_image_url(&key))
+}
+
+fn rewrite_tag(tag: &str, src: &str) -> String {
+    let replacement = format!("src=\"{src}\"");
     let mut out = if src_re().is_match(tag) {
         src_re().replace(tag, replacement.as_str()).into_owned()
     } else {
@@ -254,15 +452,21 @@ fn rewrite_tag(tag: &str, data_url: &str) -> String {
         format!("{head} {replacement}>")
     };
     // srcset and forum-specific URL attributes would make the browser fetch
-    // the remote copy again (and could override the inlined data URL).
+    // the remote copy again (and could override the local image URL).
     out = srcset_re().replace_all(&out, "").into_owned();
     out = alt_source_re().replace_all(&out, "").into_owned();
     out
 }
 
-/// Inline every supported image in `html` as a data URL. Images that fail to
-/// download (or exceed the size budget) keep their original URL.
-pub async fn embed_images(client: &reqwest::Client, page_url: &str, html: &str) -> String {
+/// Download every supported image in `html` to `images_dir` and rewrite its
+/// `src` to a local `dews-img` URL. Images that fail to download keep their
+/// original URL for the on-demand repair path.
+pub async fn embed_images(
+    client: &reqwest::Client,
+    page_url: &str,
+    html: &str,
+    images_dir: &std::path::Path,
+) -> String {
     let re = img_re();
     let tags: Vec<(usize, String)> = re
         .find_iter(html)
@@ -272,8 +476,7 @@ pub async fn embed_images(client: &reqwest::Client, page_url: &str, html: &str) 
         return html.to_string();
     }
 
-    let budget = Arc::new(AtomicUsize::new(0));
-    let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS));
+    let permits = image_download_semaphore();
     let mut jobs = JoinSet::new();
     for (idx, tag) in tags.iter().take(MAX_IMAGES).enumerate() {
         let Some(url) = image_url(&tag.1, page_url) else {
@@ -281,21 +484,21 @@ pub async fn embed_images(client: &reqwest::Client, page_url: &str, html: &str) 
         };
         let client = client.clone();
         let referer = page_url.to_string();
-        let budget = budget.clone();
+        let dir = images_dir.to_path_buf();
         let permits = permits.clone();
         jobs.spawn(async move {
             let _permit = permits.acquire_owned().await.ok();
-            let data = download_data_url(&client, &url, &referer, &budget).await;
-            (idx, data)
+            let src = download_image_ref_unpermitted(&client, &url, &referer, &dir).await;
+            (idx, src)
         });
     }
     let mut replacements: HashMap<usize, String> = HashMap::new();
     // Drain every job: a failed/panicked download must not abort the loop and
-    // leave the remaining successfully downloaded images un-inlined.
+    // leave the remaining successfully downloaded images un-rewritten.
     while let Some(result) = jobs.join_next().await {
-        if let Ok((idx, Some(data_url))) = result {
+        if let Ok((idx, Some(src))) = result {
             if let Some(tag) = tags.get(idx) {
-                replacements.insert(idx, rewrite_tag(&tag.1, &data_url));
+                replacements.insert(idx, rewrite_tag(&tag.1, &src));
             }
         }
     }
@@ -384,9 +587,15 @@ mod tests {
             socket.write_all(&png).await.unwrap();
         });
         let html = format!("<p>正文内容</p><img src=\"http://127.0.0.1:{port}/pic.png\" alt=\"p\">");
-        let out = embed_images(&reqwest::Client::new(), &page, &html).await;
-        assert!(out.contains("data:image/png;base64,"), "got: {out}");
+        let dir = std::env::temp_dir().join(format!("dews_img_referer_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let out = embed_images(&reqwest::Client::new(), &page, &html, &dir).await;
+        let png = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4];
+        let key = store_image_bytes(&dir, "image/png", &png).unwrap();
+        assert!(out.contains(&stored_image_url(&key)), "got: {out}");
+        assert!(dir.join(&key).exists());
         assert!(out.contains("alt=\"p\""));
+        let _ = std::fs::remove_dir_all(&dir);
         server.await.unwrap();
     }
 
@@ -424,8 +633,11 @@ mod tests {
             socket.write_all(&png).await.unwrap();
         });
         let html = format!("<img src=\"http://127.0.0.1:{port}/pic.png\" alt=\"p\">");
-        let out = embed_images(&reqwest::Client::new(), &page, &html).await;
-        assert!(out.contains("data:image/png;base64,"), "got: {out}");
+        let dir = std::env::temp_dir().join(format!("dews_img_fallback_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let out = embed_images(&reqwest::Client::new(), &page, &html, &dir).await;
+        assert!(out.contains(STORED_IMAGE_PREFIX), "got: {out}");
+        let _ = std::fs::remove_dir_all(&dir);
         server.await.unwrap();
     }
 
@@ -455,7 +667,9 @@ mod tests {
         );
 
         let extracted = crate::data::fulltext::extract(&html);
-        let body = embed_images(&reqwest::Client::new(), &page, &extracted).await;
+        let dir = std::env::temp_dir().join(format!("dews_img_discuz_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let body = embed_images(&reqwest::Client::new(), &page, &extracted, &dir).await;
         let rendered = crate::data::article_html::render(
             Some(&body),
             Some(&page),
@@ -464,9 +678,10 @@ mod tests {
             None,
             crate::data::article_html::ReadingStyle::default(),
         );
-        assert!(rendered.contains("data:image/png;base64,"), "got: {rendered}");
+        assert!(rendered.contains(STORED_IMAGE_PREFIX), "got: {rendered}");
         assert!(!rendered.contains("none.gif"));
         assert!(!rendered.contains("zoomfile="));
+        let _ = std::fs::remove_dir_all(&dir);
         server.await.unwrap();
     }
 }

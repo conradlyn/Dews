@@ -2232,3 +2232,12 @@ body.splitter-idle .splitter { cursor: default !important; }
   color: var(--muted);
   line-height: 1.5;
 }
+
+/* While the native window is hidden, drop backdrop-filter compositing layers:
+   they keep off-screen GPU surfaces alive even when nothing is visible. */
+body.dews-window-hidden *,
+body.dews-window-hidden *::before,
+body.dews-window-hidden *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}

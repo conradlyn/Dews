@@ -2,13 +2,17 @@
 //! FreshRSS uses the same protocol at /api/greader.php with /reader/api/0/ routes.
 //! Fever is deliberately not implemented.
 
+use crate::data::http_limit::{self, MAX_JSON_RESPONSE, MAX_SMALL_RESPONSE};
 use crate::data::model::{Account, AccountKind};
 use crate::data::store::SecretProtector;
 use crate::data::thumbnail;
 use chrono::{DateTime, Utc};
 use reqwest::header::AUTHORIZATION;
 use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
+use tokio::sync::Mutex as AsyncMutex;
 
 const API_PREFIX: &str = "/reader/api/0";
 
@@ -40,11 +44,53 @@ pub struct GReaderItem {
     pub thumbnail_url: Option<String>,
 }
 
+#[derive(Default)]
+struct AuthState {
+    auth: Option<String>,
+    token: Option<String>,
+}
+
+/// Cached authenticated sessions keyed by account id, together with a
+/// signature of the credentials that produced them. Without this, syncing
+/// 50 feeds performs 50 ClientLogin round-trips and creates 50 connection
+/// pools (one per `GoogleReaderClient`).
+fn sessions() -> &'static StdMutex<HashMap<i32, (String, Arc<AsyncMutex<AuthState>>)>> {
+    static SESSIONS: OnceLock<StdMutex<HashMap<i32, (String, Arc<AsyncMutex<AuthState>>)>>> =
+        OnceLock::new();
+    SESSIONS.get_or_init(|| StdMutex::new(HashMap::new()))
+}
+
+/// Drop the cached login when an account's credentials change or it is deleted.
+pub fn invalidate_session(account_id: i32) {
+    if let Ok(mut map) = sessions().lock() {
+        map.remove(&account_id);
+    }
+}
+
+fn shared_http(timeout: Duration) -> Result<reqwest::Client, String> {
+    static LONG: OnceLock<reqwest::Client> = OnceLock::new();
+    static SHORT: OnceLock<reqwest::Client> = OnceLock::new();
+    let slot = if timeout <= Duration::from_secs(15) {
+        &SHORT
+    } else {
+        &LONG
+    };
+    if let Some(client) = slot.get() {
+        return Ok(client.clone());
+    }
+    let client = reqwest::Client::builder()
+        .timeout(timeout)
+        .gzip(true)
+        .deflate(true)
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(slot.get_or_init(|| client).clone())
+}
+
 pub struct GoogleReaderClient {
     account: Account,
     http: reqwest::Client,
-    auth: Option<String>,
-    token: Option<String>,
+    auth: Arc<AsyncMutex<AuthState>>,
 }
 
 impl GoogleReaderClient {
@@ -55,18 +101,28 @@ impl GoogleReaderClient {
     /// Short-timeout variant for interactive marks: a click must never hang
     /// the UI for the full sync timeout when the remote server is unreachable.
     pub fn with_timeout(account: Account, timeout: Duration) -> Result<Self, String> {
-        let http = reqwest::Client::builder()
-            .timeout(timeout)
-            .gzip(true)
-            .deflate(true)
-            .build()
-            .map_err(|e| e.to_string())?;
-        Ok(Self {
-            account,
-            http,
-            auth: None,
-            token: None,
-        })
+        let http = shared_http(timeout)?;
+        let auth = if account.id > 0 {
+            let signature = format!(
+                "{}|{}|{}|{}",
+                account.kind.as_str(),
+                account.endpoint,
+                account.username,
+                account.password_protected
+            );
+            let mut map = sessions().lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((old, state)) = map.get(&account.id) {
+                if old == &signature {
+                    return Ok(Self { account, http, auth: state.clone() });
+                }
+            }
+            let state = Arc::new(AsyncMutex::new(AuthState::default()));
+            map.insert(account.id, (signature, state.clone()));
+            state
+        } else {
+            Arc::new(AsyncMutex::new(AuthState::default()))
+        };
+        Ok(Self { account, http, auth })
     }
 
     /// FreshRSS endpoints end in /api/greader.php; other services use the URL as-is.
@@ -88,7 +144,8 @@ impl GoogleReaderClient {
     }
 
     async fn ensure_auth(&mut self) -> Result<(), String> {
-        if self.auth.is_some() {
+        let mut state = self.auth.lock().await;
+        if state.auth.is_some() {
             return Ok(());
         }
         let password = SecretProtector::unprotect(Some(&self.account.password_protected));
@@ -107,7 +164,11 @@ impl GoogleReaderClient {
             .await
             .map_err(|e| format!("登录请求失败：{e}"))?;
         let status = response.status();
-        let body = response.text().await.unwrap_or_default();
+        let body = match http_limit::read_limited_text(response, MAX_SMALL_RESPONSE).await {
+            Ok(body) => body,
+            Err(e) if status.is_success() => return Err(e),
+            Err(_) => String::new(),
+        };
         if !status.is_success() {
             return Err(format!(
                 "登录失败 ({})：{}",
@@ -124,30 +185,38 @@ impl GoogleReaderClient {
                 "未从服务器获得 Auth 令牌。FreshRSS 需在设置中启用 API 并使用 API 密码而非网页登录密码。".to_string()
             })?;
         // FreshRSS parses this header with parse_str(); a bare "GoogleLogin <token>" is rejected.
-        self.auth = Some(format!("GoogleLogin auth={auth}"));
-        self.token = None;
+        state.auth = Some(format!("GoogleLogin auth={auth}"));
+        state.token = None;
         Ok(())
     }
 
-    fn apply_auth(&self, builder: reqwest::RequestBuilder) -> Result<reqwest::RequestBuilder, String> {
-        let auth = self.auth.as_ref().ok_or_else(|| "尚未登录。".to_string())?;
+    async fn apply_auth(
+        &self,
+        builder: reqwest::RequestBuilder,
+    ) -> Result<reqwest::RequestBuilder, String> {
+        let state = self.auth.lock().await;
+        let auth = state.auth.as_ref().ok_or_else(|| "尚未登录。".to_string())?;
         Ok(builder.header(AUTHORIZATION, auth.as_str()))
     }
 
     async fn get_token(&mut self) -> Result<String, String> {
         self.ensure_auth().await?;
-        if let Some(t) = &self.token {
-            return Ok(t.clone());
+        {
+            let state = self.auth.lock().await;
+            if let Some(t) = &state.token {
+                return Ok(t.clone());
+            }
         }
         let url = self.api("/token")?;
         let response = self
-            .apply_auth(self.http.get(&url))?
+            .apply_auth(self.http.get(&url)).await?
             .send()
             .await
             .map_err(|e| e.to_string())?;
         let body = read_body(response, Some(&url)).await?;
         let token = body.trim().to_string();
-        self.token = Some(token.clone());
+        let mut state = self.auth.lock().await;
+        state.token = Some(token.clone());
         Ok(token)
     }
 
@@ -155,13 +224,15 @@ impl GoogleReaderClient {
         self.ensure_auth().await?;
         let url = self.api("/subscription/list?output=json")?;
         let response = self
-            .apply_auth(self.http.get(&url))?
+            .apply_auth(self.http.get(&url)).await?
             .send()
             .await
             .map_err(|e| e.to_string())?;
         if !response.status().is_success() {
             let status = response.status().as_u16();
-            let body = response.text().await.unwrap_or_default();
+            let body = http_limit::read_limited_text(response, MAX_SMALL_RESPONSE)
+                .await
+                .unwrap_or_default();
             return Err(format!(
                 "验证失败 ({status})：{}。请确认账户类型为 FreshRSS、API 地址正确且已启用 API 访问。",
                 shorten(&body)
@@ -174,7 +245,7 @@ impl GoogleReaderClient {
         self.ensure_auth().await?;
         let url = self.api("/subscription/list?output=json")?;
         let response = self
-            .apply_auth(self.http.get(&url))?
+            .apply_auth(self.http.get(&url)).await?
             .send()
             .await
             .map_err(|e| e.to_string())?;
@@ -344,7 +415,7 @@ impl GoogleReaderClient {
             url.push_str(&format!("&c={encoded_cursor}"));
         }
         let response = self
-            .apply_auth(self.http.get(&url))?
+            .apply_auth(self.http.get(&url)).await?
             .send()
             .await
             .map_err(|e| e.to_string())?;
@@ -414,13 +485,15 @@ impl GoogleReaderClient {
         // FreshRSS uses "edit-tag", not "editTag".
         let url = self.api("/edit-tag")?;
         let response = self
-            .apply_auth(self.http.post(&url).form(&fields))?
+            .apply_auth(self.http.post(&url).form(&fields)).await?
             .send()
             .await
             .map_err(|e| e.to_string())?;
         if !response.status().is_success() {
             let status = response.status().as_u16();
-            let body = response.text().await.unwrap_or_default();
+            let body = http_limit::read_limited_text(response, MAX_SMALL_RESPONSE)
+                .await
+                .unwrap_or_default();
             return Err(format!("标记状态失败 ({status})：{}", shorten(&body)));
         }
         Ok(())
@@ -461,13 +534,16 @@ impl GoogleReaderClient {
                         .post(&url)
                         .header("Content-Type", "application/x-www-form-urlencoded")
                         .body(body),
-                )?
+                )
+                .await?
                 .send()
                 .await
                 .map_err(|e| e.to_string())?;
             if !response.status().is_success() {
                 let status = response.status().as_u16();
-                let body = response.text().await.unwrap_or_default();
+                let body = http_limit::read_limited_text(response, MAX_SMALL_RESPONSE)
+                .await
+                .unwrap_or_default();
                 return Err(format!("批量标记状态失败 ({status})：{}", shorten(&body)));
             }
         }
@@ -479,7 +555,7 @@ impl GoogleReaderClient {
         let encoded: String = url::form_urlencoded::byte_serialize(feed_url.as_bytes()).collect();
         let url = format!("{}?quickadd={encoded}", self.api("/subscription/quickadd")?);
         let response = self
-            .apply_auth(self.http.get(&url))?
+            .apply_auth(self.http.get(&url)).await?
             .send()
             .await
             .map_err(|e| e.to_string())?;
@@ -515,13 +591,15 @@ impl GoogleReaderClient {
         }
         let url = self.api("/subscription/edit")?;
         let response = self
-            .apply_auth(self.http.post(&url).form(&fields))?
+            .apply_auth(self.http.post(&url).form(&fields)).await?
             .send()
             .await
             .map_err(|e| e.to_string())?;
         if !response.status().is_success() {
             let status = response.status().as_u16();
-            let body = response.text().await.unwrap_or_default();
+            let body = http_limit::read_limited_text(response, MAX_SMALL_RESPONSE)
+                .await
+                .unwrap_or_default();
             return Err(format!("更新远程订阅失败 ({status})：{}", shorten(&body)));
         }
         Ok(())
@@ -548,13 +626,15 @@ impl GoogleReaderClient {
         ];
         let url = self.api("/subscription/edit")?;
         let response = self
-            .apply_auth(self.http.post(&url).form(&fields))?
+            .apply_auth(self.http.post(&url).form(&fields)).await?
             .send()
             .await
             .map_err(|e| e.to_string())?;
         if !response.status().is_success() {
             let status = response.status().as_u16();
-            let body = response.text().await.unwrap_or_default();
+            let body = http_limit::read_limited_text(response, MAX_SMALL_RESPONSE)
+                .await
+                .unwrap_or_default();
             return Err(format!("设置订阅分类失败 ({status})：{}", shorten(&body)));
         }
         Ok(())
@@ -570,13 +650,15 @@ impl GoogleReaderClient {
         // FreshRSS has no /subscription/unsubscribe.
         let url = self.api("/subscription/edit")?;
         let response = self
-            .apply_auth(self.http.post(&url).form(&fields))?
+            .apply_auth(self.http.post(&url).form(&fields)).await?
             .send()
             .await
             .map_err(|e| e.to_string())?;
         if !response.status().is_success() {
             let status = response.status().as_u16();
-            let body = response.text().await.unwrap_or_default();
+            let body = http_limit::read_limited_text(response, MAX_SMALL_RESPONSE)
+                .await
+                .unwrap_or_default();
             return Err(format!("退订失败 ({status})：{}", shorten(&body)));
         }
         Ok(())
@@ -624,7 +706,9 @@ fn nested_string(value: &Value, name: &str) -> Option<String> {
 
 async fn read_body(response: reqwest::Response, url: Option<&str>) -> Result<String, String> {
     let status = response.status().as_u16();
-    let body = response.text().await.unwrap_or_default();
+    let body = http_limit::read_limited_text(response, MAX_JSON_RESPONSE)
+        .await
+        .unwrap_or_default();
     if status < 200 || status >= 300 {
         return Err(format!(
             "服务返回 {status}：{}{}",

@@ -43,7 +43,7 @@ export const api = {
   /** Download a single hotlink-protected image on demand (no render delay). */
   fetchImageData: (url: string, referer?: string) =>
     invoke<string>("fetch_image_data", { url, referer: referer ?? null }),
-  /** Resolve a feed icon from the site's declared rel=icon link as a data URL. */
+  /** Resolve a feed icon from the site's declared rel=icon link as a local image URL. */
   fetchFavicon: (origin: string) => invoke<string>("fetch_favicon", { origin }),
   fetchFullText: (id: string, settings?: AppSettings) =>
     invoke<string>("fetch_full_text", { id, settingsOverride: settings ?? null }),

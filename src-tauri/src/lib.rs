@@ -12,6 +12,19 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(commands::AppState::new())
+        // Serve downloaded article images and favicons from disk instead of
+        // shipping base64 through IPC and WebView srcDoc strings.
+        .register_uri_scheme_protocol("dews-img", |ctx, request| {
+            match ctx.app_handle().try_state::<commands::AppState>() {
+                Some(state) => {
+                    commands::serve_stored_image(state.inner(), &request.uri().to_string())
+                }
+                None => tauri::http::Response::builder()
+                    .status(503)
+                    .body(Vec::new())
+                    .unwrap(),
+            }
+        })
         .setup(|app| {
             // The tray exists only on Windows: macOS uses the Dock icon, which
             // is already the platform convention for a hidden window.
@@ -21,15 +34,19 @@ pub fn run() {
                     eprintln!("创建系统托盘失败：{e}");
                 }
             }
-            // Push queued remote writes in the background: read/star marks and
-            // unsubscribes are applied locally right away and reach the server
-            // here, so the UI never waits for the network.
+            // Push queued remote writes in the background: read/star marks,
+            // subscriptions, edits and unsubscribes are applied locally right
+            // away and reach the server here, so the UI never waits on the
+            // network. Back off when all four queues are empty.
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
+                let mut idle = false;
                 loop {
-                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    tokio::time::sleep(std::time::Duration::from_secs(if idle { 6 } else { 2 }))
+                        .await;
                     let state = handle.state::<commands::AppState>();
                     commands::pump_remote_queue(state.inner()).await;
+                    idle = !commands::has_pending_remote_work(state.inner());
                 }
             });
             Ok(())

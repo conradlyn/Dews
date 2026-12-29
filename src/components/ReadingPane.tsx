@@ -9,6 +9,8 @@ interface Props {
   settings: AppSettings;
   feedTitle: string;
   html: string;
+  /** Unload the article document while the native window is hidden. */
+  windowHidden: boolean;
   fetching: boolean;
   fullTextFetched: boolean;
   scrolled: boolean;
@@ -26,6 +28,7 @@ function ReadingPane({
   settings,
   feedTitle,
   html,
+  windowHidden,
   fetching,
   fullTextFetched,
   scrolled,
@@ -180,7 +183,7 @@ function ReadingPane({
           ref={frameRef}
           className="reading-frame"
           title="文章正文"
-          srcDoc={html}
+          srcDoc={windowHidden ? "" : html}
           onLoad={onFrameLoad}
         />
       ) : (

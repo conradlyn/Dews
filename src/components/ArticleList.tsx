@@ -284,7 +284,21 @@ function ArticleList({
   );
 
   const onThumbError = useCallback((id: string) => {
-    setFailedThumbs((prev) => (prev.has(id) ? prev : new Set(prev).add(id)));
+    setFailedThumbs((prev) => {
+      if (prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.add(id);
+      // A long-running session can accumulate thousands of dead thumbnail
+      // URLs; evict the oldest failures so the set stays bounded.
+      if (next.size > 1024) {
+        let toRemove = next.size - 1024;
+        for (const old of next) {
+          next.delete(old);
+          if (--toRemove === 0) break;
+        }
+      }
+      return next;
+    });
   }, []);
 
   // Measured row heights, keyed by article id. A new map (dropping every

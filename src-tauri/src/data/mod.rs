@@ -14,6 +14,7 @@ pub mod images;
 pub mod fonts;
 pub mod greader;
 pub mod store;
+pub mod http_limit;
 
 #[cfg(test)]
 mod protocol_tests;

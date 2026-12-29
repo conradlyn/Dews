@@ -20,7 +20,7 @@ impl AccountKind {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Account {
     pub id: i32,
     pub kind: AccountKind,
@@ -56,7 +56,7 @@ impl Account {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FeedGroup {
     pub id: String,
     pub account_id: i32,
@@ -73,7 +73,7 @@ impl Default for FeedGroup {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Feed {
     pub id: String,
     pub account_id: i32,
@@ -121,7 +121,7 @@ impl Default for Feed {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Article {
     pub id: String,
     pub account_id: i32,
@@ -196,7 +196,7 @@ fn default_filter_action() -> String {
     "hide".to_string()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppSettings {
     pub dark_theme: bool,
     /// Three-state appearance preference ("light" / "dark" / "system").
@@ -308,7 +308,7 @@ impl Default for AppSettings {
 /// A local read/star change that could not yet be pushed to a remote account.
 /// It is retried on the next sync; meanwhile the local flag stays authoritative
 /// for that article so a server refresh cannot silently undo the user's click.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PendingMark {
     pub article_id: String,
     pub read: Option<bool>,
@@ -321,7 +321,7 @@ pub struct PendingMark {
 /// A locally added subscription that has not been written to a FreshRSS /
 /// Google Reader server yet. It is pushed at the start of the next sync so an
 /// offline add is never lost, and the local feed is kept until the push works.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PendingSubscription {
     pub feed_id: String,
     pub account_id: i32,
@@ -336,7 +336,7 @@ pub struct PendingSubscription {
 /// subscription list is fetched back. A URL change is applied by subscribing
 /// to the new address first and then unsubscribing the old stream id, because
 /// the Google Reader API has no in-place URL edit.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PendingFeedEdit {
     pub feed_id: String,
     pub account_id: i32,
@@ -352,7 +352,7 @@ pub struct PendingFeedEdit {
 /// A remote subscription that was deleted locally and still has to be removed
 /// from the server. The local row disappears immediately; the server call is
 /// retried in the background until it succeeds.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PendingUnsubscribe {
     pub account_id: i32,
     /// Server stream id (`feed/N`) of the removed subscription.

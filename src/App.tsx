@@ -45,6 +45,9 @@ const SYNC_CONCURRENCY = 6;
 const OPEN_SETTINGS_EVENT = "dews://open-settings";
 /// Emitted by the Windows tray menu ("同步") for a background sync.
 const SYNC_EVENT = "dews://sync";
+/// Emitted by the native shell when the window is hidden / restored.
+const WINDOW_HIDDEN_EVENT = "dews://window-hidden";
+const WINDOW_SHOWN_EVENT = "dews://window-shown";
 
 type SyncStage = "subscriptions" | "articles" | "done";
 type PaneFocus = "feed" | "list" | "reading";
@@ -412,6 +415,33 @@ export default function App() {
     };
   }, []);
 
+  // Hidden window: unload the article iframe and disable glass blur so the
+  // WebView does not hold a full article DOM (and its decoded images) while
+  // syncing in the background for hours.
+  const [windowHidden, setWindowHidden] = useState(false);
+  useEffect(() => {
+    document.body.classList.toggle("dews-window-hidden", windowHidden);
+  }, [windowHidden]);
+  useEffect(() => {
+    let dispose: Array<() => void> = [];
+    let cancelled = false;
+    void Promise.all([
+      listen(WINDOW_HIDDEN_EVENT, () => setWindowHidden(true)),
+      listen(WINDOW_SHOWN_EVENT, () => setWindowHidden(false)),
+    ])
+      .then((unlisteners) => {
+        if (cancelled) unlisteners.forEach((fn) => fn());
+        else dispose = unlisteners;
+      })
+      .catch(() => {
+        /* running outside the Tauri shell */
+      });
+    return () => {
+      cancelled = true;
+      dispose.forEach((fn) => fn());
+    };
+  }, []);
+
   // ---- 更新检查 -----------------------------------------------------------
   useEffect(() => {
     void getVersion()
@@ -742,7 +772,9 @@ export default function App() {
   // Messages from the reading iframe: external links open in the OS browser;
   // failed images are retried through Rust (browser UA + Referer) and pushed
   // back as data URLs so hotlink-protected pictures still show — without ever
-  // delaying the initial render.
+  // delaying the initial render. Deduplicate by URL so repeated error events
+  // for the same image never start overlapping downloads.
+  const inflightImages = useRef(new Set<string>());
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       const payload = event.data as {
@@ -759,15 +791,20 @@ export default function App() {
       }
       if (typeof payload.__dews_img_fail === "string") {
         const url = payload.__dews_img_fail;
+        if (inflightImages.current.has(url)) return;
+        inflightImages.current.add(url);
         const referer = typeof payload.referer === "string" ? payload.referer : undefined;
         const frame = event.source as Window | null;
         void api
           .fetchImageData(url, referer)
-          .then((dataUrl) => {
-            frame?.postMessage({ __dews_img_fixed: true, url, dataUrl }, "*");
+          .then((localUrl) => {
+            frame?.postMessage({ __dews_img_fixed: true, url, localUrl }, "*");
           })
           .catch(() => {
             // Leave the original src in place if the retry fails.
+          })
+          .finally(() => {
+            inflightImages.current.delete(url);
           });
       }
     };
@@ -1650,6 +1687,7 @@ export default function App() {
           settings={settings}
           feedTitle={feedTitle}
           html={html}
+          windowHidden={windowHidden}
           fetching={!!selected && fetchingId === selected.id}
           fullTextFetched={!!selected && fullTextFetchedIds.has(selected.id)}
           scrolled={readingScrolled}

@@ -33,7 +33,7 @@
 
 ## 数据存放
 
-- 自动便携模式：`./data/data.json`（元数据）与 `./data/bodies/`（正文按篇分片、按需加载）；
+- 自动便携模式：`./data/data.json`（元数据快照，附 `meta.log` 增量日志）、`./data/bodies/`（正文按篇分片、按需加载）与 `./data/images/`（图片按内容寻址落盘）；
 - 安装模式（Windows）：`%LOCALAPPDATA%\dews\`
 - 安装模式（macOS）：`~/Library/Application Support/dews/`
 - 安装模式（Linux）：`$XDG_DATA_HOME/dews/`（未设置时为 `~/.local/share/dews/`）

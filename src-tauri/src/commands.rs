@@ -5,6 +5,7 @@ use crate::data::fulltext;
 use crate::data::fonts;
 use crate::data::greader::{self, GReaderItem, GoogleReaderClient};
 use crate::data::html;
+use crate::data::http_limit::{self, MAX_FAVICON_PAGE, MAX_HTML_RESPONSE};
 use crate::data::images;
 use crate::data::model::{
     Account, AccountKind, AppData, AppSettings, Article, Feed, FeedGroup, FilterRule,
@@ -15,6 +16,7 @@ use crate::data::rss::{self, ParsedFeed};
 use crate::data::store::{ArticleContent, JsonAppStore, SecretProtector};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tauri::State;
@@ -88,17 +90,35 @@ pub struct AppState {
     /// Accounts that recently failed a remote call are skipped briefly so a
     /// single unavailable server cannot stall every click with a 12s timeout.
     remote_backoff: Mutex<HashMap<i32, Instant>>,
+    /// Prevents the 2-second background pump from re-entering itself when a
+    /// flush takes longer than one tick.
+    pump_running: AtomicBool,
 }
 
 impl AppState {
     pub fn new() -> Self {
         let store = JsonAppStore::new(None);
         let data = store.load();
+        // Startup housekeeping on a background thread: never delay the first
+        // frame for cleanup of bodies / images left by deleted articles.
+        {
+            let bodies_dir = store.bodies_dir().to_path_buf();
+            let images_dir = store.images_dir().to_path_buf();
+            let alive: std::collections::HashSet<String> =
+                data.articles.iter().map(|a| a.id.clone()).collect();
+            let started = std::time::SystemTime::now();
+            std::thread::spawn(move || {
+                let _ = JsonAppStore::cleanup_orphan_bodies_in(&bodies_dir, &alive, started);
+                let _ =
+                    crate::data::images::gc_unreferenced_images(&bodies_dir, &images_dir, started);
+            });
+        }
         Self {
             store,
             data: Mutex::new(data),
             body_cache: Mutex::new(BodyCache::new()),
             remote_backoff: Mutex::new(HashMap::new()),
+            pump_running: AtomicBool::new(false),
         }
     }
 
@@ -121,6 +141,22 @@ impl AppState {
         if let Ok(mut cache) = self.body_cache.lock() {
             cache.insert(id, body.clone());
         }
+        invalidate_article_caches(id);
+        Ok(())
+    }
+
+    /// Write a sync pass of bodies in one batch, called with the `AppData`
+    /// lock released so hundreds of atomic file writes never block UI reads.
+    pub fn save_bodies_batch(&self, bodies: &[(String, ArticleContent)]) -> Result<(), String> {
+        self.store.write_bodies_batch(bodies)?;
+        if let Ok(mut cache) = self.body_cache.lock() {
+            for (id, body) in bodies {
+                cache.insert(id, body.clone());
+            }
+        }
+        for (id, _) in bodies {
+            invalidate_article_caches(id);
+        }
         Ok(())
     }
 
@@ -128,6 +164,19 @@ impl AppState {
         self.store.delete_body(id);
         if let Ok(mut cache) = self.body_cache.lock() {
             cache.remove(id);
+        }
+        invalidate_article_caches(id);
+    }
+
+    pub fn delete_bodies_batch(&self, ids: &[String]) {
+        self.store.delete_bodies_batch(ids);
+        if let Ok(mut cache) = self.body_cache.lock() {
+            for id in ids {
+                cache.remove(id);
+            }
+        }
+        for id in ids {
+            invalidate_article_caches(id);
         }
     }
 
@@ -266,13 +315,16 @@ document.addEventListener('click', function (e) {
 </script>
 <script>
 // Report images that fail to load so the host can retry them through Rust
-// (browser UA + Referer) and push a data URL back. This covers hotlink-
-// protected images without ever blocking the initial render.
+// (browser UA + Referer) and push a local dews-img URL back. This covers
+// hotlink-protected images without ever blocking the initial render.
 (function () {
   var reported = Object.create(null);
+  function isLocalImage(url) {
+    return /^dews-img:\/\//i.test(url) || /^https?:\/\/dews-img\.localhost\//i.test(url);
+  }
   function report(img) {
     var src = img.getAttribute('src') || img.getAttribute('data-src') || '';
-    if (!src || reported[src] || /^data:/i.test(src)) return;
+    if (!src || reported[src] || /^data:/i.test(src) || isLocalImage(src)) return;
     if (!/^https?:\/\//i.test(src) && src.indexOf('//') !== 0) return;
     reported[src] = true;
     var ref = document.baseURI || location.href || '';
@@ -290,13 +342,13 @@ document.addEventListener('click', function (e) {
   window.addEventListener('message', function (e) {
     var d = e.data;
     if (!d || !d.__dews_img_fixed) return;
-    var url = d.url, dataUrl = d.dataUrl;
+    var url = d.url, localUrl = d.localUrl;
     Array.prototype.forEach.call(document.querySelectorAll('img'), function (img) {
       var src = img.getAttribute('src') || img.getAttribute('data-src') || '';
       if (src === url) {
         img.removeAttribute('srcset');
         img.removeAttribute('data-src');
-        img.src = dataUrl;
+        img.src = localUrl;
       }
     });
   });
@@ -372,11 +424,27 @@ fn compile_filter_rules(rules: &[FilterRule]) -> Vec<CompiledRule> {
         .collect()
 }
 
-fn rule_matches(article: &Article, re: &regex::Regex, body: &ArticleContent) -> bool {
+fn rule_matches_meta(article: &Article, re: &regex::Regex) -> bool {
     re.is_match(&article.title)
         || article.snippet.as_deref().is_some_and(|s| re.is_match(s))
         || article.content_text.as_deref().is_some_and(|t| re.is_match(t))
-        || body.content_text.as_deref().is_some_and(|t| re.is_match(t))
+}
+
+/// Check a rule against metadata first, loading the body from disk only when
+/// a rule might actually need it (and at most once per article).
+fn rule_matches_with_body(
+    article: &Article,
+    re: &regex::Regex,
+    body_slot: &mut Option<Option<ArticleContent>>,
+    store: &JsonAppStore,
+) -> bool {
+    if rule_matches_meta(article, re) {
+        return true;
+    }
+    let body = body_slot.get_or_insert_with(|| store.read_body(&article.id));
+    body.as_ref()
+        .and_then(|b| b.content_text.as_deref())
+        .is_some_and(|t| re.is_match(t))
 }
 
 /// Apply rules to a freshly ingested article. Returns whether a read / star
@@ -385,7 +453,7 @@ fn apply_rules_on_ingest(article: &mut Article, rules: &[CompiledRule]) -> (bool
     let mut matched_read = false;
     let mut matched_star = false;
     for rule in rules {
-        if !rule_matches(article, &rule.re, &ArticleContent::default()) {
+        if !rule_matches_meta(article, &rule.re) {
             continue;
         }
         match rule.action {
@@ -415,20 +483,25 @@ pub fn apply_filter_rules(state: State<'_, AppState>) -> Result<usize, String> {
     let mut changed = 0usize;
     let mut to_queue: Vec<(String, bool, bool)> = Vec::new();
     for article in data.articles.iter_mut() {
-        let body = state.store.read_body(&article.id).unwrap_or_default();
-        let hidden = rules
-            .iter()
-            .any(|r| r.action == RuleAction::Hide && rule_matches(article, &r.re, &body));
+        // Most rules hit the title or snippet; loading every article body from
+        // disk here used to hold the AppData lock for thousands of file reads.
+        let mut body_slot: Option<Option<ArticleContent>> = None;
+        let hidden = rules.iter().any(|r| {
+            r.action == RuleAction::Hide
+                && rule_matches_with_body(article, &r.re, &mut body_slot, &state.store)
+        });
         if article.is_archived != hidden {
             article.is_archived = hidden;
             changed += 1;
         }
-        let read_hit = rules
-            .iter()
-            .any(|r| r.action == RuleAction::Read && rule_matches(article, &r.re, &body));
-        let star_hit = rules
-            .iter()
-            .any(|r| r.action == RuleAction::Star && rule_matches(article, &r.re, &body));
+        let read_hit = rules.iter().any(|r| {
+            r.action == RuleAction::Read
+                && rule_matches_with_body(article, &r.re, &mut body_slot, &state.store)
+        });
+        let star_hit = rules.iter().any(|r| {
+            r.action == RuleAction::Star
+                && rule_matches_with_body(article, &r.re, &mut body_slot, &state.store)
+        });
         let mut became_read = false;
         let mut became_star = false;
         if read_hit && !article.is_read {
@@ -498,18 +571,55 @@ pub fn restart_app(app: tauri::AppHandle) {
 }
 
 /// Full-text search runs in Rust so the UI never has to receive article bodies.
+/// A short metadata snapshot is taken under the AppData lock; all body reads
+/// happen on a blocking thread afterwards, so typing a query never stalls sync
+/// or the reader.
 #[tauri::command]
-pub fn search_articles(query: String, state: State<'_, AppState>) -> Result<Vec<String>, String> {
+pub async fn search_articles(
+    query: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, String> {
     let term = query.trim();
     if term.is_empty() {
         return Ok(Vec::new());
     }
-    let data = state.lock()?;
-    // Only the active account: a search must not surface articles the reader
-    // cannot see in the current view.
-    // Read bodies directly from disk so a broad search does not evict the
-    // reader's LRU cache.
-    Ok(search_in_account(&data, term, &|id| state.store.read_body(id)))
+    let term = term.to_ascii_lowercase();
+    let (candidates, bodies_dir) = {
+        let data = state.lock()?;
+        // Only the active account: a search must not surface articles the
+        // reader cannot see in the current view.
+        let active = active_account_id(&data);
+        let candidates = data
+            .articles
+            .iter()
+            .filter(|a| active.is_none_or(|id| a.account_id == id))
+            .filter(|a| {
+                a.title.to_ascii_lowercase().contains(&term)
+                    || a.snippet
+                        .as_deref()
+                        .is_some_and(|s| s.to_ascii_lowercase().contains(&term))
+                    || a.content_text
+                        .as_deref()
+                        .is_some_and(|t| t.to_ascii_lowercase().contains(&term))
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        (candidates, state.store.bodies_dir().to_path_buf())
+    };
+    let matching = tokio::task::spawn_blocking(move || {
+        candidates
+            .into_iter()
+            .filter(|a| {
+                JsonAppStore::read_body_in(&bodies_dir, &a.id)
+                    .and_then(|b| b.content_text)
+                    .is_some_and(|t| t.to_ascii_lowercase().contains(&term))
+            })
+            .map(|a| a.id)
+            .collect()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(matching)
 }
 
 /// The account the whole view belongs to.
@@ -519,6 +629,7 @@ fn active_account_id(data: &AppData) -> Option<i32> {
 
 /// Article ids matching the query, restricted to the active account. Metadata
 /// is checked first; only remaining candidates load their body from disk.
+#[cfg(test)]
 fn search_in_account(
     data: &AppData,
     term: &str,
@@ -606,6 +717,7 @@ fn article_gallery_override(data: &AppData, article: &Article) -> Option<bool> {
     if feed_disabled { Some(false) } else { None }
 }
 
+#[cfg(test)]
 fn article_layout(data: &AppData, article: &Article, body: &ArticleContent) -> ArticleLayout {
     let prepared = article_html::prepare_body(article_source(body));
     let auto_gallery = article_html::is_gallery_article(&prepared);
@@ -623,8 +735,23 @@ pub fn get_article_layout(id: String, state: State<'_, AppState>) -> Result<Arti
         .iter()
         .find(|a| a.id == id)
         .ok_or_else(|| "找不到这篇文章".to_string())?;
-    let body = state.body_for(&id).unwrap_or_default();
-    Ok(article_layout(&data, article, &body))
+    // Auto-gallery depends only on the body, so cache the expensive cleaning
+    // and image-density pass once per article (invalidated when its body
+    // changes).
+    let auto_gallery = match gallery_cache().lock().ok().and_then(|mut c| c.get(&id)) {
+        Some(value) => value == "1",
+        None => {
+            let body = state.body_for(&id).unwrap_or_default();
+            let prepared = article_html::prepare_body(article_source(&body));
+            let detected = article_html::is_gallery_article(&prepared);
+            if let Ok(mut cache) = gallery_cache().lock() {
+                cache.insert(id.clone(), if detected { "1" } else { "0" }.to_string());
+            }
+            detected
+        }
+    };
+    let gallery = article_gallery_override(&data, article).unwrap_or(auto_gallery);
+    Ok(ArticleLayout { auto_gallery, gallery })
 }
 
 /// Persist a manual image-gallery choice for one article.
@@ -650,24 +777,32 @@ pub fn get_article_html(
     settings_override: Option<AppSettings>,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    // Pure, synchronous render: no network I/O. Image URLs are upgraded to
-    // HTTPS inside `render` (see normalize_image_urls), so the WebView loads
-    // them directly and the pane never waits on a download. Hotlink-blocked
-    // images are repaired asynchronously by `fix_article_images` after the
-    // pane is already visible.
+    // Pure, synchronous render: no network I/O. Images are served from the
+    // local `dews-img` protocol, and the rendered page is cached by
+    // (article id, settings, gallery override) so re-opening an article does
+    // not re-clean HTML or re-allocate a large srcDoc string.
     let data = state.lock()?;
     let article = data
         .articles
         .iter()
         .find(|a| a.id == id)
         .ok_or_else(|| "找不到这篇文章".to_string())?;
-    let body = state.body_for(&id).unwrap_or_default();
-    let source = article_source(&body);
-    let base = article.link.as_deref().filter(|s| !s.trim().is_empty());
     let force_gallery = article_gallery_override(&data, article);
     // Prefer the caller's live settings so typography changes take effect
     // immediately, even before the debounced save reaches the backend.
     let settings = settings_override.as_ref().unwrap_or(&data.settings);
+    let cache_key = format!(
+        "{id}|{}|{force_gallery:?}",
+        serde_json::to_string(settings).unwrap_or_default()
+    );
+    if let Ok(mut cache) = render_cache().lock() {
+        if let Some(page) = cache.get(&cache_key) {
+            return Ok(page);
+        }
+    }
+    let body = state.body_for(&id).unwrap_or_default();
+    let source = article_source(&body);
+    let base = article.link.as_deref().filter(|s| !s.trim().is_empty());
 
     let mut page = article_html::render(
         source,
@@ -689,53 +824,59 @@ pub fn get_article_html(
     } else {
         page.push_str(EXTERNAL_LINK_SCRIPT);
     }
+    if let Ok(mut cache) = render_cache().lock() {
+        cache.insert(cache_key, page.clone());
+    }
     Ok(page)
 }
 
-/// Process-wide LRU of on-demand image fixes (image URL -> data URL).
-/// Mirrors ReadYou's ReaderCacheHelper: once an image has been fetched with a
-/// proper Referer, re-opening the article is instant and makes no network call.
-/// A single base64 data URL can reach ~10 MB, so the cache is bounded by bytes
-/// (not just entry count) to keep long sessions from growing to gigabytes.
-const IMAGE_FIX_CACHE_MAX_ENTRIES: usize = 256;
-const IMAGE_FIX_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
+/// Process-wide LRU of on-demand image fixes (remote image URL -> local
+/// `dews-img` URL). Once an image has been fetched with a proper Referer,
+/// re-opening the article makes no network call; because the cached value is
+/// now a short URL instead of base64, thousands of entries cost only kilobytes.
+const IMAGE_FIX_CACHE_MAX_ENTRIES: usize = 1024;
+const IMAGE_FIX_CACHE_MAX_BYTES: usize = 1024 * 1024;
 
-struct ImageFixCache {
+/// Byte- and entry-bounded LRU shared by rendered pages, auto-gallery
+/// detection and on-demand image URL fixes.
+struct StringLru {
     /// Most-recently-used first.
     order: Vec<String>,
     entries: HashMap<String, (String, usize)>,
     bytes: usize,
+    max_entries: usize,
+    max_bytes: usize,
 }
 
-impl ImageFixCache {
-    fn new() -> Self {
+impl StringLru {
+    fn new(max_entries: usize, max_bytes: usize) -> Self {
         Self {
             order: Vec::new(),
             entries: HashMap::new(),
             bytes: 0,
+            max_entries,
+            max_bytes,
         }
     }
 
-    fn get(&mut self, url: &str) -> Option<String> {
-        let (data, _) = self.entries.get(url)?;
-        let data = data.clone();
-        self.order.retain(|x| x != url);
-        self.order.insert(0, url.to_string());
-        Some(data)
+    fn get(&mut self, key: &str) -> Option<String> {
+        let (value, _) = self.entries.get(key)?;
+        let value = value.clone();
+        self.order.retain(|x| x != key);
+        self.order.insert(0, key.to_string());
+        Some(value)
     }
 
-    fn insert(&mut self, url: String, data_url: String) {
-        let size = data_url.len();
-        self.remove(&url);
-        if size > IMAGE_FIX_CACHE_MAX_BYTES {
+    fn insert(&mut self, key: String, value: String) {
+        let size = value.len();
+        self.remove(&key);
+        if size > self.max_bytes {
             return;
         }
-        self.entries.insert(url.clone(), (data_url, size));
+        self.entries.insert(key.clone(), (value, size));
         self.bytes += size;
-        self.order.insert(0, url);
-        while self.order.len() > IMAGE_FIX_CACHE_MAX_ENTRIES
-            || self.bytes > IMAGE_FIX_CACHE_MAX_BYTES
-        {
+        self.order.insert(0, key);
+        while self.order.len() > self.max_entries || self.bytes > self.max_bytes {
             let Some(oldest) = self.order.pop() else {
                 break;
             };
@@ -745,17 +886,64 @@ impl ImageFixCache {
         }
     }
 
-    fn remove(&mut self, url: &str) {
-        if let Some((_, bytes)) = self.entries.remove(url) {
+    fn remove(&mut self, key: &str) {
+        if let Some((_, bytes)) = self.entries.remove(key) {
             self.bytes = self.bytes.saturating_sub(bytes);
-            self.order.retain(|x| x != url);
+            self.order.retain(|x| x != key);
+        }
+    }
+
+    fn invalidate_prefix(&mut self, prefix: &str) {
+        let doomed: Vec<String> = self
+            .order
+            .iter()
+            .filter(|key| key.starts_with(prefix))
+            .cloned()
+            .collect();
+        for key in doomed {
+            self.remove(&key);
         }
     }
 }
 
-fn image_fix_cache() -> &'static Mutex<ImageFixCache> {
-    static CACHE: std::sync::OnceLock<Mutex<ImageFixCache>> = std::sync::OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(ImageFixCache::new()))
+const RENDER_CACHE_MAX_ENTRIES: usize = 8;
+const RENDER_CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
+const GALLERY_CACHE_MAX_ENTRIES: usize = 256;
+
+fn image_fix_cache() -> &'static Mutex<StringLru> {
+    static CACHE: std::sync::OnceLock<Mutex<StringLru>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        Mutex::new(StringLru::new(
+            IMAGE_FIX_CACHE_MAX_ENTRIES,
+            IMAGE_FIX_CACHE_MAX_BYTES,
+        ))
+    })
+}
+
+fn render_cache() -> &'static Mutex<StringLru> {
+    static CACHE: std::sync::OnceLock<Mutex<StringLru>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        Mutex::new(StringLru::new(
+            RENDER_CACHE_MAX_ENTRIES,
+            RENDER_CACHE_MAX_BYTES,
+        ))
+    })
+}
+
+fn gallery_cache() -> &'static Mutex<StringLru> {
+    static CACHE: std::sync::OnceLock<Mutex<StringLru>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(StringLru::new(GALLERY_CACHE_MAX_ENTRIES, 16 * 1024)))
+}
+
+/// Invalidate derived caches when an article's body changes on disk.
+fn invalidate_article_caches(id: &str) {
+    let prefix = format!("{id}|");
+    if let Ok(mut cache) = render_cache().lock() {
+        cache.invalidate_prefix(&prefix);
+    }
+    if let Ok(mut cache) = gallery_cache().lock() {
+        cache.remove(id);
+    }
 }
 
 fn browser_image_client() -> Result<reqwest::Client, String> {
@@ -775,12 +963,20 @@ fn browser_image_client() -> Result<reqwest::Client, String> {
 }
 
 /// Download a single article image with a browser User-Agent and the article
-/// page as Referer, returning a `data:` URL. Called on demand when the WebView
-/// reports an image failed to load (hotlink protection / ATS). Kept separate
-/// from rendering so opening an article is always instant.
+/// page as Referer, store it in `images/`, and return its `dews-img` URL.
+/// Called on demand when the WebView reports an image failed to load (hotlink
+/// protection / ATS). Kept separate from rendering so opening an article is
+/// always instant and no base64 payload ever crosses IPC.
 #[tauri::command]
-pub async fn fetch_image_data(url: String, referer: Option<String>) -> Result<String, String> {
+pub async fn fetch_image_data(
+    url: String,
+    referer: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
     let lowered = url.to_ascii_lowercase();
+    if images::is_stored_image_url(&lowered) {
+        return Err("本地图片无需修复".to_string());
+    }
     let normalized = if lowered.starts_with("//") {
         format!("https:{url}")
     } else if lowered.starts_with("http://") {
@@ -795,22 +991,52 @@ pub async fn fetch_image_data(url: String, referer: Option<String>) -> Result<St
     }
     // Cache hit: no network, no wait.
     if let Ok(mut cache) = image_fix_cache().lock() {
-        if let Some(data_url) = cache.get(&normalized) {
-            return Ok(data_url);
+        if let Some(local_url) = cache.get(&normalized) {
+            return Ok(local_url);
         }
     }
     let client = browser_image_client()?;
     let ref_header = referer
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "https://localhost/".to_string());
-    let budget = std::sync::atomic::AtomicUsize::new(0);
-    let data_url = images::download_image_data_url(&client, &normalized, &ref_header, &budget)
-        .await
-        .ok_or_else(|| "图片下载失败".to_string())?;
+    let local_url = images::download_image_ref(
+        &client,
+        &normalized,
+        &ref_header,
+        state.store.images_dir(),
+    )
+    .await
+    .ok_or_else(|| "图片下载失败".to_string())?;
     if let Ok(mut cache) = image_fix_cache().lock() {
-        cache.insert(normalized, data_url.clone());
+        cache.insert(normalized, local_url.clone());
     }
-    Ok(data_url)
+    Ok(local_url)
+}
+
+/// Serve a content-addressed image from `images/` through the `dews-img`
+/// custom scheme registered in `lib.rs`.
+pub fn serve_stored_image(state: &AppState, uri: &str) -> tauri::http::Response<Vec<u8>> {
+    let path = uri.split('?').next().unwrap_or(uri);
+    let key = path.rsplit('/').next().unwrap_or("");
+    let not_found = || {
+        tauri::http::Response::builder()
+            .status(404)
+            .body(Vec::new())
+            .unwrap()
+    };
+    let Some((file, mime)) = images::stored_image_path(state.store.images_dir(), key) else {
+        return not_found();
+    };
+    let Ok(bytes) = std::fs::read(&file) else {
+        return not_found();
+    };
+    tauri::http::Response::builder()
+        .status(200)
+        .header("Content-Type", mime)
+        .header("Cache-Control", "public, max-age=31536000, immutable")
+        .header("Access-Control-Allow-Origin", "*")
+        .body(bytes)
+        .unwrap()
 }
 
 fn favicon_cache() -> &'static Mutex<HashMap<String, Option<String>>> {
@@ -896,7 +1122,11 @@ fn favicon_candidates(html: &str, base: &url::Url) -> Vec<String> {
     out
 }
 
-async fn fetch_favicon_inner(client: &reqwest::Client, origin: &str) -> Option<String> {
+async fn fetch_favicon_inner(
+    client: &reqwest::Client,
+    origin: &str,
+    images_dir: &std::path::Path,
+) -> Option<String> {
     let base = url::Url::parse(&format!("{origin}/")).ok()?;
     let response = client
         .get(base.clone())
@@ -906,24 +1136,28 @@ async fn fetch_favicon_inner(client: &reqwest::Client, origin: &str) -> Option<S
         .ok()?
         .error_for_status()
         .ok()?;
-    let bytes = response.bytes().await.ok()?;
-    let html = String::from_utf8_lossy(&bytes[..bytes.len().min(400_000)]);
+    let bytes = http_limit::read_limited_bytes(response, MAX_FAVICON_PAGE)
+        .await
+        .ok()?;
+    let html = String::from_utf8_lossy(&bytes);
     let candidates = favicon_candidates(&html, &base);
-    let budget = std::sync::atomic::AtomicUsize::new(0);
     for url in candidates {
-        if let Some(data_url) = images::download_image_data_url(client, &url, origin, &budget).await
+        if let Some(local_url) = images::download_image_ref(client, &url, origin, images_dir).await
         {
-            return Some(data_url);
+            return Some(local_url);
         }
     }
     None
 }
 
 /// Resolve a feed's icon from the site's declared <link rel="icon"> rather
-/// than assuming /favicon.ico. Returns a data URL so WKWebView never fetches
-/// a plain-HTTP or hotlink-protected icon itself.
+/// than assuming /favicon.ico. Returns a local `dews-img` URL so WKWebView
+/// never fetches a plain-HTTP or hotlink-protected icon itself.
 #[tauri::command]
-pub async fn fetch_favicon(origin: String) -> Result<String, String> {
+pub async fn fetch_favicon(
+    origin: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
     let parsed = url::Url::parse(&origin).map_err(|e| format!("无效的站点地址：{e}"))?;
     let secure = https_url(parsed).ok_or_else(|| "不支持的站点地址".to_string())?;
     let base = secure.trim_end_matches('/').to_string();
@@ -933,12 +1167,15 @@ pub async fn fetch_favicon(origin: String) -> Result<String, String> {
         }
     }
     let client = browser_image_client()?;
-    let found = tokio::time::timeout(Duration::from_secs(9), fetch_favicon_inner(&client, &base))
-        .await
-        .ok()
-        .flatten();
+    let found = tokio::time::timeout(
+        Duration::from_secs(9),
+        fetch_favicon_inner(&client, &base, state.store.images_dir()),
+    )
+    .await
+    .ok()
+    .flatten();
     if let Ok(mut cache) = favicon_cache().lock() {
-        if cache.len() >= 128 {
+        if cache.len() >= 512 {
             cache.clear();
         }
         cache.insert(base, found.clone());
@@ -1018,8 +1255,7 @@ pub async fn fetch_full_text(
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
-    let bytes = response
-        .bytes()
+    let bytes = http_limit::read_limited_bytes(response, MAX_HTML_RESPONSE)
         .await
         .map_err(|e| format!("读取原文失败：{e}"))?;
     let page = fulltext::decode_html(&bytes, charset.as_deref());
@@ -1029,7 +1265,7 @@ pub async fn fetch_full_text(
     }
     // Download in-article images with the article URL as Referer, then inline
     // them so the reading pane can show them without hotlink checks.
-    let body = images::embed_images(&client, &link, &extracted).await;
+    let body = images::embed_images(&client, &link, &extracted, state.store.images_dir()).await;
     let text = html::to_text(Some(&body), 400_000);
 
     // Persist the extracted body as its own file so subsequent reads don't
@@ -1100,19 +1336,23 @@ async fn flush_pending_for_account(state: &AppState, account: &Account) -> Resul
     if account.kind == AccountKind::Local || !state.remote_ready(account.id) {
         return Ok(());
     }
-    let pending: Vec<PendingMark> = {
+    // One O(n + m) snapshot replaces the old nested scan of every pending
+    // mark against every article while holding the AppData lock.
+    let (pending, remote_by_id): (Vec<PendingMark>, HashMap<String, String>) = {
         let data = state.lock()?;
-        data.pending_marks
+        let remote_by_id: HashMap<String, String> = data
+            .articles
             .iter()
-            .filter(|p| {
-                data.articles.iter().any(|a| {
-                    a.id == p.article_id
-                        && a.account_id == account.id
-                        && !a.remote_id.is_empty()
-                })
-            })
+            .filter(|a| a.account_id == account.id && !a.remote_id.is_empty())
+            .map(|a| (a.id.clone(), a.remote_id.clone()))
+            .collect();
+        let pending = data
+            .pending_marks
+            .iter()
+            .filter(|p| remote_by_id.contains_key(&p.article_id))
             .cloned()
-            .collect()
+            .collect();
+        (pending, remote_by_id)
     };
     if pending.is_empty() {
         return Ok(());
@@ -1124,19 +1364,13 @@ async fn flush_pending_for_account(state: &AppState, account: &Account) -> Resul
         let mut groups: HashMap<(Option<bool>, Option<bool>), Vec<String>> = HashMap::new();
         let mut processed = Vec::new();
         for item in pending {
-            let remote_id = {
-                let data = state.lock()?;
-                data.articles
-                    .iter()
-                    .find(|a| a.id == item.article_id)
-                    .map(|a| a.remote_id.clone())
-                    .filter(|id| !id.is_empty())
+            let Some(remote_id) = remote_by_id.get(&item.article_id) else {
+                continue;
             };
-            let Some(remote_id) = remote_id else { continue };
             groups
                 .entry((item.read, item.starred))
                 .or_default()
-                .push(remote_id);
+                .push(remote_id.clone());
             processed.push(item);
         }
         for ((read, starred), ids) in groups {
@@ -1260,10 +1494,42 @@ async fn flush_pending_unsubscribes_for_account(
     }
 }
 
-/// Background pump for the remote write queue. Read/star marks and remote
-/// unsubscribes are pushed here, so the UI applies every change locally and
-/// returns immediately instead of waiting for the server round-trip.
+/// True when any remote account has queued writes waiting to be pushed.
+/// Lets the background loop sleep longer when the queues are empty.
+pub fn has_pending_remote_work(state: &AppState) -> bool {
+    let Ok(data) = state.lock() else {
+        return false;
+    };
+    !data.pending_marks.is_empty()
+        || !data.pending_unsubscribes.is_empty()
+        || !data.pending_subscriptions.is_empty()
+        || !data.pending_feed_edits.is_empty()
+}
+
+struct PumpGuard<'a>(&'a AtomicBool);
+
+impl Drop for PumpGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Background pump for all four remote write queues. The UI applies every
+/// change locally and returns immediately; a failed request leaves its entry
+/// queued for the next tick. `pump_running` prevents concurrent re-entry if
+/// a flush takes longer than the loop interval.
 pub async fn pump_remote_queue(state: &AppState) {
+    if state
+        .pump_running
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+    let _guard = PumpGuard(&state.pump_running);
+    if !has_pending_remote_work(state) {
+        return;
+    }
     let accounts: Vec<Account> = {
         let data = match state.lock() {
             Ok(data) => data,
@@ -1275,11 +1541,19 @@ pub async fn pump_remote_queue(state: &AppState) {
         if account.kind == AccountKind::Local {
             continue;
         }
-        if let Err(e) = flush_pending_for_account(state, &account).await {
-            eprintln!("后台推送阅读状态失败：{e}");
+        // Same order as sync_subscriptions_inner: add/edit subscriptions
+        // before pushing marks or unsubscribes that reference them.
+        if let Err(e) = flush_pending_subscriptions_for_account(state, &account).await {
+            eprintln!("后台推送新增订阅失败：{e}");
+        }
+        if let Err(e) = flush_pending_feed_edits_for_account(state, &account).await {
+            eprintln!("后台推送订阅修改失败：{e}");
         }
         if let Err(e) = flush_pending_unsubscribes_for_account(state, &account).await {
             eprintln!("后台推送退订失败：{e}");
+        }
+        if let Err(e) = flush_pending_for_account(state, &account).await {
+            eprintln!("后台推送阅读状态失败：{e}");
         }
     }
 }
@@ -1730,7 +2004,7 @@ async fn fetch_rss_conditional(
         .get(reqwest::header::LAST_MODIFIED)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
-    let body = response.text().await.map_err(|e| e.to_string())?;
+    let body = http_limit::read_limited_text(response, MAX_HTML_RESPONSE).await?;
     Ok(FeedFetch::Updated {
         parsed: rss::parse(&body, Some(url))?,
         etag,
@@ -1964,7 +2238,7 @@ async fn sync_subscriptions_inner(state: &AppState) -> Result<SyncPlan, String> 
             }
         };
 
-        {
+        let removed_bodies = {
             let mut data = state.lock()?;
             // Every category reported by the server becomes a group.
             for sub in &subscriptions {
@@ -2084,9 +2358,6 @@ async fn sync_subscriptions_inner(state: &AppState) -> Result<SyncPlan, String> 
                 .map(|a| a.id.clone())
                 .collect();
             data.articles.retain(|a| !removed.contains(&a.feed_id));
-            for id in removed_bodies {
-                state.delete_body(&id);
-            }
             let live_articles: HashSet<String> =
                 data.articles.iter().map(|a| a.id.clone()).collect();
             data.pending_marks
@@ -2097,6 +2368,10 @@ async fn sync_subscriptions_inner(state: &AppState) -> Result<SyncPlan, String> 
             data.groups
                 .retain(|g| g.account_id != account.id || active_groups.contains(&g.id));
             state.persist(&data)?;
+            removed_bodies
+        };
+        if !removed_bodies.is_empty() {
+            state.delete_bodies_batch(&removed_bodies);
         }
 
         let infos: Vec<SyncFeedInfo> = {
@@ -2200,7 +2475,6 @@ async fn sync_feed_inner(state: &AppState, feed_id: &str) -> FeedSyncResult {
                     feed.last_modified.as_deref(),
                 )
                 .await?;
-                let mut data = state.lock()?;
                 match fetched {
                     FeedFetch::NotModified => {
                         // ETag/Last-Modified say nothing changed: skip parsing
@@ -2212,15 +2486,23 @@ async fn sync_feed_inner(state: &AppState, feed_id: &str) -> FeedSyncResult {
                         last_modified,
                     } => {
                         result.total = parsed.items.len();
-                        let before = flag_snapshot(&data, &feed.id);
+                        let mut bodies = Vec::new();
+                        let mut articles = Vec::new();
                         for item in &parsed.items {
                             let mut article = article_from_parsed(account.id, &feed, item);
                             apply_rules_on_ingest(&mut article, &rules);
                             let content = ArticleContent::from_article(&article);
                             if !content.is_empty() {
-                                let _ = state.save_body(&article.id, &content);
+                                bodies.push((article.id.clone(), content));
                                 ArticleContent::clear_from(&mut article);
                             }
+                            articles.push(article);
+                        }
+                        // Disk I/O stays outside the AppData lock.
+                        state.save_bodies_batch(&bodies)?;
+                        let mut data = state.lock()?;
+                        let before = flag_snapshot(&data, &feed.id);
+                        for article in articles {
                             if upsert_article(&mut data, article) {
                                 added += 1;
                             }
@@ -2237,11 +2519,14 @@ async fn sync_feed_inner(state: &AppState, feed_id: &str) -> FeedSyncResult {
                         }
                     }
                 }
-                if let Some(stored) = data.feeds.iter_mut().find(|f| f.id == feed.id) {
-                    stored.last_synced = Some(now);
-                    stored.failure_count = 0;
+                {
+                    let mut data = state.lock()?;
+                    if let Some(stored) = data.feeds.iter_mut().find(|f| f.id == feed.id) {
+                        stored.last_synced = Some(now);
+                        stored.failure_count = 0;
+                    }
+                    state.persist(&data)?;
                 }
-                state.persist(&data)?;
             } else {
                 let mut client = GoogleReaderClient::new(account.clone())?;
                 let stream_id = if feed.remote_id.is_empty() {
@@ -2278,50 +2563,60 @@ async fn sync_feed_inner(state: &AppState, feed_id: &str) -> FeedSyncResult {
                 // results deliberately leave older articles untouched.
                 let remote_ids: std::collections::HashSet<String> =
                     items.iter().map(|item| item.id.clone()).collect();
-                let mut data = state.lock()?;
-                let before = flag_snapshot(&data, &feed.id);
+                let mut bodies = Vec::new();
+                let mut articles = Vec::new();
                 for item in &items {
                     let mut article = article_from_greader(account.id, &feed.id, item);
-                    let (rule_read, rule_star) = apply_rules_on_ingest(&mut article, &rules);
-                    let article_id = article.id.clone();
+                    let marks = apply_rules_on_ingest(&mut article, &rules);
                     let content = ArticleContent::from_article(&article);
                     if !content.is_empty() {
-                        let _ = state.save_body(&article_id, &content);
+                        bodies.push((article.id.clone(), content));
                         ArticleContent::clear_from(&mut article);
                     }
-                    if upsert_article_synced(&mut data, article, Some(&pending_ids)) {
-                        added += 1;
-                        if rule_read {
-                            queue_pending_mark(&mut data, &article_id, Some(true), None);
-                        }
-                        if rule_star {
-                            queue_pending_mark(&mut data, &article_id, None, Some(true));
-                        }
-                    }
+                    articles.push((article, marks));
                 }
-                if complete {
-                    let mut removed_now = Vec::new();
-                    data.articles.retain(|a| {
-                        let keep = a.feed_id != feed.id || remote_ids.contains(&a.remote_id);
-                        if !keep {
-                            removed_now.push(a.id.clone());
+                // Disk I/O stays outside the AppData lock.
+                state.save_bodies_batch(&bodies)?;
+                let removed_now = {
+                    let mut data = state.lock()?;
+                    let before = flag_snapshot(&data, &feed.id);
+                    for (article, (rule_read, rule_star)) in articles {
+                        let article_id = article.id.clone();
+                        if upsert_article_synced(&mut data, article, Some(&pending_ids)) {
+                            added += 1;
+                            if rule_read {
+                                queue_pending_mark(&mut data, &article_id, Some(true), None);
+                            }
+                            if rule_star {
+                                queue_pending_mark(&mut data, &article_id, None, Some(true));
+                            }
                         }
-                        keep
-                    });
-                    for id in &removed_now {
-                        state.delete_body(id);
                     }
+                    let mut removed_now = Vec::new();
+                    if complete {
+                        data.articles.retain(|a| {
+                            let keep = a.feed_id != feed.id || remote_ids.contains(&a.remote_id);
+                            if !keep {
+                                removed_now.push(a.id.clone());
+                            }
+                            keep
+                        });
+                    }
+                    collect_changes(&data, &feed.id, &before, &mut result.changed);
+                    if let Some(stored) = data.feeds.iter_mut().find(|f| f.id == feed.id) {
+                        stored.last_synced = Some(now.clone());
+                        if complete || stored.last_full_sync.is_none() {
+                            stored.last_full_sync = Some(now);
+                        }
+                        stored.failure_count = 0;
+                    }
+                    state.persist(&data)?;
+                    removed_now
+                };
+                if !removed_now.is_empty() {
+                    state.delete_bodies_batch(&removed_now);
                     result.removed = removed_now;
                 }
-                collect_changes(&data, &feed.id, &before, &mut result.changed);
-                if let Some(stored) = data.feeds.iter_mut().find(|f| f.id == feed.id) {
-                    stored.last_synced = Some(now.clone());
-                    if complete || stored.last_full_sync.is_none() {
-                        stored.last_full_sync = Some(now);
-                    }
-                    stored.failure_count = 0;
-                }
-                state.persist(&data)?;
             }
         }
         Ok::<(), String>(())
@@ -2470,16 +2765,25 @@ async fn add_feed_inner(
         .map(|item| article_from_parsed(account.id, &feed, item))
         .collect();
 
-    let mut data = state.lock()?;
-    let rules = compile_filter_rules(&data.settings.filter_rules);
-    data.feeds.push(feed.clone());
+    let rules = {
+        let data = state.lock()?;
+        compile_filter_rules(&data.settings.filter_rules)
+    };
+    let mut bodies = Vec::new();
+    let mut prepared = Vec::new();
     for mut article in articles {
         apply_rules_on_ingest(&mut article, &rules);
         let content = ArticleContent::from_article(&article);
         if !content.is_empty() {
-            let _ = state.save_body(&article.id, &content);
+            bodies.push((article.id.clone(), content));
             ArticleContent::clear_from(&mut article);
         }
+        prepared.push(article);
+    }
+    state.save_bodies_batch(&bodies)?;
+    let mut data = state.lock()?;
+    data.feeds.push(feed.clone());
+    for article in prepared {
         upsert_article(&mut data, article);
     }
     if remote {
@@ -2719,7 +3023,7 @@ pub async fn add_feed(
 /// unsubscribe is queued and pushed by the background pump, so the UI never
 /// waits for the server round-trip.
 async fn remove_feed_inner(id: &str, state: &State<'_, AppState>) -> Result<(), String> {
-    {
+    let removed_bodies = {
         let mut data = state.lock()?;
         let feed = data
             .feeds
@@ -2741,9 +3045,6 @@ async fn remove_feed_inner(id: &str, state: &State<'_, AppState>) -> Result<(), 
             .map(|a| a.id.clone())
             .collect();
         data.articles.retain(|a| a.feed_id != id);
-        for article_id in removed_bodies {
-            state.delete_body(&article_id);
-        }
         data.pending_subscriptions.retain(|p| p.feed_id != id);
         data.pending_feed_edits.retain(|p| p.feed_id != id);
         if let Some(account) = account {
@@ -2756,6 +3057,10 @@ async fn remove_feed_inner(id: &str, state: &State<'_, AppState>) -> Result<(), 
             }
         }
         state.persist(&data)?;
+        removed_bodies
+    };
+    if !removed_bodies.is_empty() {
+        state.delete_bodies_batch(&removed_bodies);
     }
     Ok(())
 }
@@ -3107,6 +3412,7 @@ pub fn save_account(input: AccountInput, state: State<'_, AppState>) -> Result<V
             first.is_active = true;
         }
     }
+    greader::invalidate_session(id);
     state.persist(&data)?;
     Ok(data.accounts.clone())
 }
@@ -3135,7 +3441,8 @@ fn switch_account_in(data: &mut AppData, id: i32) -> Result<(), String> {
 
 #[tauri::command]
 pub fn delete_account(id: i32, state: State<'_, AppState>) -> Result<Vec<Account>, String> {
-    let mut data = state.lock()?;
+    let (accounts, removed_bodies) = {
+        let mut data = state.lock()?;
     data.accounts.retain(|a| a.id != id);
     let feed_ids: Vec<String> = data
         .feeds
@@ -3151,9 +3458,6 @@ pub fn delete_account(id: i32, state: State<'_, AppState>) -> Result<Vec<Account
         .map(|a| a.id.clone())
         .collect();
     data.articles.retain(|a| a.account_id != id);
-    for article_id in removed_bodies {
-        state.delete_body(&article_id);
-    }
     data.groups.retain(|g| g.account_id != id);
     data.pending_subscriptions
         .retain(|p| p.account_id != id && !feed_ids.contains(&p.feed_id));
@@ -3171,8 +3475,12 @@ pub fn delete_account(id: i32, state: State<'_, AppState>) -> Result<Vec<Account
     } else if !data.accounts.iter().any(|a| a.is_active) {
         data.accounts[0].is_active = true;
     }
+    greader::invalidate_session(id);
     state.persist(&data)?;
-    Ok(data.accounts.clone())
+    (data.accounts.clone(), removed_bodies)
+    };
+    state.delete_bodies_batch(&removed_bodies);
+    Ok(accounts)
 }
 
 #[tauri::command]
@@ -3186,15 +3494,16 @@ mod tests {
 
     #[test]
     fn image_fix_cache_evicts_by_bytes_and_recency() {
-        let mut cache = ImageFixCache::new();
-        let chunk = "x".repeat(20 * 1024 * 1024);
+        let mut cache = StringLru::new(IMAGE_FIX_CACHE_MAX_ENTRIES, IMAGE_FIX_CACHE_MAX_BYTES);
+        let chunk = "x".repeat(IMAGE_FIX_CACHE_MAX_BYTES / 4 + 1);
         cache.insert("a".into(), chunk.clone());
         assert_eq!(cache.bytes, chunk.len());
         assert_eq!(cache.get("a").as_deref(), Some(chunk.as_str()));
 
-        // Touch "a" so "b" is the oldest once the budget is exceeded.
         cache.insert("b".into(), chunk.clone());
         cache.insert("c".into(), chunk.clone());
+        // Touch "a" so "b" is the oldest once the budget is exceeded.
+        assert_eq!(cache.get("a").as_deref(), Some(chunk.as_str()));
         cache.insert("d".into(), chunk.clone());
         assert!(cache.bytes <= IMAGE_FIX_CACHE_MAX_BYTES);
         assert!(cache.get("b").is_none(), "oldest entry must be evicted");
@@ -3560,7 +3869,9 @@ mod tests {
         let state = AppState {
             store,
             data: Mutex::new(data),
+            body_cache: Mutex::new(BodyCache::new()),
             remote_backoff: Mutex::new(HashMap::new()),
+            pump_running: AtomicBool::new(false),
         };
 
         flush_pending_subscriptions_for_account(&state, &account)
@@ -3678,7 +3989,9 @@ mod tests {
         let state = AppState {
             store,
             data: Mutex::new(data),
+            body_cache: Mutex::new(BodyCache::new()),
             remote_backoff: Mutex::new(HashMap::new()),
+            pump_running: AtomicBool::new(false),
         };
 
         flush_pending_feed_edits_for_account(&state, &account)
@@ -3789,7 +4102,9 @@ mod tests {
         let state = AppState {
             store,
             data: Mutex::new(data),
+            body_cache: Mutex::new(BodyCache::new()),
             remote_backoff: Mutex::new(HashMap::new()),
+            pump_running: AtomicBool::new(false),
         };
 
         flush_pending_unsubscribes_for_account(&state, &account)

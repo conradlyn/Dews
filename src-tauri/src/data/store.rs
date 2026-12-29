@@ -5,50 +5,258 @@
 //! file per article in `bodies/`, so startup reads only metadata and bodies
 //! are loaded on demand into a bounded LRU cache in `AppState`. Legacy
 //! `content.json` / `content.log` sidecars are migrated once on load.
-//! All writes are atomic (temp file + rename).
+//! Metadata is snapshotted atomically to `data.json` (Windows `MoveFileExW`
+//! replace, POSIX `rename`) and small changes are appended as single-line
+//! deltas to `meta.log`, so one read/star click never rewrites the whole
+//! library. The log is compacted on startup and when it grows past a cap.
 
 use crate::data::model::{
     Account, AccountKind, AppData, AppSettings, Article, Feed, FeedGroup, PendingMark,
     PendingFeedEdit, PendingSubscription, PendingUnsubscribe,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::hash::{Hash, Hasher};
 use std::io::{BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-/// Metadata written to data.json. Deliberately omits article bodies.
-#[derive(Serialize)]
-struct ArticleMeta<'a> {
-    id: &'a str,
+/// A single delta line stays small so startup replay is cheap; bigger changes
+/// (e.g. a sync ingesting hundreds of articles) compact into `data.json`.
+const DELTA_MAX_LINE: usize = 32 * 1024;
+const LOG_COMPACT_BYTES: u64 = 2 * 1024 * 1024;
+
+/// Metadata written to data.json / meta.log. Deliberately omits article bodies.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct ArticleMetaOwned {
+    id: String,
     account_id: i32,
-    feed_id: &'a str,
-    remote_id: &'a str,
-    title: &'a str,
-    author: Option<&'a str>,
-    link: Option<&'a str>,
+    feed_id: String,
+    remote_id: String,
+    title: String,
+    author: Option<String>,
+    link: Option<String>,
     published: i64,
     is_read: bool,
     is_starred: bool,
     is_archived: bool,
-    snippet: Option<&'a str>,
-    thumbnail_url: Option<&'a str>,
+    snippet: Option<String>,
+    thumbnail_url: Option<String>,
+    #[serde(default)]
+    gallery_override: Option<bool>,
 }
 
-#[derive(Serialize)]
-struct DataMeta<'a> {
-    accounts: &'a [Account],
-    groups: &'a [FeedGroup],
-    feeds: &'a [Feed],
-    articles: Vec<ArticleMeta<'a>>,
-    settings: &'a AppSettings,
-    pending_marks: &'a [PendingMark],
-    pending_subscriptions: &'a [PendingSubscription],
-    pending_feed_edits: &'a [PendingFeedEdit],
-    pending_unsubscribes: &'a [PendingUnsubscribe],
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct DataMeta {
+    #[serde(default)]
+    accounts: Vec<Account>,
+    #[serde(default)]
+    groups: Vec<FeedGroup>,
+    #[serde(default)]
+    feeds: Vec<Feed>,
+    #[serde(default)]
+    articles: Vec<ArticleMetaOwned>,
+    #[serde(default)]
+    settings: AppSettings,
+    #[serde(default)]
+    pending_marks: Vec<PendingMark>,
+    #[serde(default)]
+    pending_subscriptions: Vec<PendingSubscription>,
+    #[serde(default)]
+    pending_feed_edits: Vec<PendingFeedEdit>,
+    #[serde(default)]
+    pending_unsubscribes: Vec<PendingUnsubscribe>,
+}
+
+/// One append-only line in `meta.log`. Whole blocks are replaced only when
+/// they change; articles are stored as an id-keyed set/delete diff.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct MetaDelta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    accounts: Option<Vec<Account>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    groups: Option<Vec<FeedGroup>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    feeds: Option<Vec<Feed>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    settings: Option<AppSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_marks: Option<Vec<PendingMark>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_subscriptions: Option<Vec<PendingSubscription>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_feed_edits: Option<Vec<PendingFeedEdit>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_unsubscribes: Option<Vec<PendingUnsubscribe>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    articles_set: Vec<ArticleMetaOwned>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    articles_del: Vec<String>,
+}
+
+impl MetaDelta {
+    fn is_empty(&self) -> bool {
+        self.accounts.is_none()
+            && self.groups.is_none()
+            && self.feeds.is_none()
+            && self.settings.is_none()
+            && self.pending_marks.is_none()
+            && self.pending_subscriptions.is_none()
+            && self.pending_feed_edits.is_none()
+            && self.pending_unsubscribes.is_none()
+            && self.articles_set.is_empty()
+            && self.articles_del.is_empty()
+    }
+}
+
+impl DataMeta {
+    fn from_app(data: &AppData) -> Self {
+        Self {
+            accounts: data.accounts.clone(),
+            groups: data.groups.clone(),
+            feeds: data.feeds.clone(),
+            articles: data
+                .articles
+                .iter()
+                .map(|a| ArticleMetaOwned {
+                    id: a.id.clone(),
+                    account_id: a.account_id,
+                    feed_id: a.feed_id.clone(),
+                    remote_id: a.remote_id.clone(),
+                    title: a.title.clone(),
+                    author: a.author.clone(),
+                    link: a.link.clone(),
+                    published: a.published,
+                    is_read: a.is_read,
+                    is_starred: a.is_starred,
+                    is_archived: a.is_archived,
+                    snippet: a.snippet.clone(),
+                    thumbnail_url: a.thumbnail_url.clone(),
+                    gallery_override: a.gallery_override,
+                })
+                .collect(),
+            settings: data.settings.clone(),
+            pending_marks: data.pending_marks.clone(),
+            pending_subscriptions: data.pending_subscriptions.clone(),
+            pending_feed_edits: data.pending_feed_edits.clone(),
+            pending_unsubscribes: data.pending_unsubscribes.clone(),
+        }
+    }
+
+    fn into_app(self) -> AppData {
+        AppData {
+            accounts: self.accounts,
+            groups: self.groups,
+            feeds: self.feeds,
+            articles: self
+                .articles
+                .into_iter()
+                .map(|a| Article {
+                    id: a.id,
+                    account_id: a.account_id,
+                    feed_id: a.feed_id,
+                    remote_id: a.remote_id,
+                    title: a.title,
+                    author: a.author,
+                    link: a.link,
+                    published: a.published,
+                    is_read: a.is_read,
+                    is_starred: a.is_starred,
+                    is_archived: a.is_archived,
+                    snippet: a.snippet,
+                    thumbnail_url: a.thumbnail_url,
+                    gallery_override: a.gallery_override,
+                    ..Article::default()
+                })
+                .collect(),
+            settings: self.settings,
+            pending_marks: self.pending_marks,
+            pending_subscriptions: self.pending_subscriptions,
+            pending_feed_edits: self.pending_feed_edits,
+            pending_unsubscribes: self.pending_unsubscribes,
+        }
+    }
+
+    fn diff(&self, next: &Self) -> MetaDelta {
+        let mut delta = MetaDelta::default();
+        if self.accounts != next.accounts {
+            delta.accounts = Some(next.accounts.clone());
+        }
+        if self.groups != next.groups {
+            delta.groups = Some(next.groups.clone());
+        }
+        if self.feeds != next.feeds {
+            delta.feeds = Some(next.feeds.clone());
+        }
+        if self.settings != next.settings {
+            delta.settings = Some(next.settings.clone());
+        }
+        if self.pending_marks != next.pending_marks {
+            delta.pending_marks = Some(next.pending_marks.clone());
+        }
+        if self.pending_subscriptions != next.pending_subscriptions {
+            delta.pending_subscriptions = Some(next.pending_subscriptions.clone());
+        }
+        if self.pending_feed_edits != next.pending_feed_edits {
+            delta.pending_feed_edits = Some(next.pending_feed_edits.clone());
+        }
+        if self.pending_unsubscribes != next.pending_unsubscribes {
+            delta.pending_unsubscribes = Some(next.pending_unsubscribes.clone());
+        }
+        let old: HashMap<&str, &ArticleMetaOwned> =
+            self.articles.iter().map(|a| (a.id.as_str(), a)).collect();
+        let current: HashSet<&str> = next.articles.iter().map(|a| a.id.as_str()).collect();
+        delta.articles_del = old
+            .keys()
+            .filter(|id| !current.contains(*id))
+            .map(|id| (*id).to_string())
+            .collect();
+        delta.articles_set = next
+            .articles
+            .iter()
+            .filter(|a| old.get(a.id.as_str()).copied() != Some(a))
+            .cloned()
+            .collect();
+        delta
+    }
+
+    fn apply_delta(&mut self, delta: MetaDelta) {
+        if let Some(v) = delta.accounts {
+            self.accounts = v;
+        }
+        if let Some(v) = delta.groups {
+            self.groups = v;
+        }
+        if let Some(v) = delta.feeds {
+            self.feeds = v;
+        }
+        if let Some(v) = delta.settings {
+            self.settings = v;
+        }
+        if let Some(v) = delta.pending_marks {
+            self.pending_marks = v;
+        }
+        if let Some(v) = delta.pending_subscriptions {
+            self.pending_subscriptions = v;
+        }
+        if let Some(v) = delta.pending_feed_edits {
+            self.pending_feed_edits = v;
+        }
+        if let Some(v) = delta.pending_unsubscribes {
+            self.pending_unsubscribes = v;
+        }
+        if !delta.articles_del.is_empty() {
+            let removed: HashSet<String> = delta.articles_del.into_iter().collect();
+            self.articles.retain(|a| !removed.contains(&a.id));
+        }
+        for mut row in delta.articles_set {
+            if let Some(existing) = self.articles.iter_mut().find(|a| a.id == row.id) {
+                std::mem::swap(existing, &mut row);
+            } else {
+                self.articles.push(row);
+            }
+        }
+    }
 }
 
 /// Bodies of one article, stored as `bodies/<id-hash>.json`.
@@ -104,8 +312,12 @@ struct LegacyContentDelta {
 
 pub struct JsonAppStore {
     pub path: PathBuf,
+    log_path: PathBuf,
     bodies_dir: PathBuf,
+    images_dir: PathBuf,
     write_lock: Mutex<()>,
+    /// Metadata state as last written to disk, used to compute delta lines.
+    last_state: Mutex<Option<DataMeta>>,
 }
 
 fn exe_dir() -> PathBuf {
@@ -221,11 +433,22 @@ impl JsonAppStore {
         }
         let content_dir = path.parent().unwrap_or(Path::new("."));
         let bodies_dir = content_dir.join("bodies");
+        let images_dir = content_dir.join("images");
+        let log_path = content_dir.join("meta.log");
         Self {
             path,
+            log_path,
             bodies_dir,
+            images_dir,
             write_lock: Mutex::new(()),
+            last_state: Mutex::new(None),
         }
+    }
+
+    /// Content-addressed local image store served through the `dews-img`
+    /// protocol instead of inlining multi-megabyte base64 into article bodies.
+    pub fn images_dir(&self) -> &Path {
+        &self.images_dir
     }
 
     pub fn is_portable() -> bool {
@@ -245,7 +468,12 @@ impl JsonAppStore {
                 return fresh_data();
             }
         };
-        let mut data: AppData = match serde_json::from_str(&json) {
+        // `DataMeta` deliberately ignores body fields, so legacy inline bodies
+        // must be detected from the raw snapshot before parsing it.
+        let has_inline_bodies = json.contains("\"content_html\"")
+            || json.contains("\"content_text\"")
+            || json.contains("\"summary_html\"");
+        let mut meta: DataMeta = match serde_json::from_str(&json) {
             Ok(d) => d,
             Err(e) => {
                 let backup = self.path.with_extension(format!(
@@ -257,38 +485,154 @@ impl JsonAppStore {
                 return fresh_data();
             }
         };
+        self.replay_log(&mut meta);
+        // One atomic compact on startup: folds any pending deltas into
+        // data.json and guarantees the snapshot has every current field.
+        let _ = self.write_meta_snapshot(&meta);
+        let _ = self.truncate_log();
+        if let Ok(mut last) = self.last_state.lock() {
+            *last = Some(meta.clone());
+        }
+        let mut data = meta.into_app();
         if data.accounts.is_empty() {
             data.accounts.push(local_account());
         }
         // Only metadata is loaded into memory. Bodies are read per article on
         // demand (with an LRU cache in AppState), so startup cost and resident
         // memory stay flat as the library grows.
-        self.migrate_legacy_bodies(&mut data);
+        self.migrate_legacy_bodies(&mut data, has_inline_bodies, &json);
         data
+    }
+
+    fn replay_log(&self, meta: &mut DataMeta) {
+        let Ok(text) = fs::read_to_string(&self.log_path) else {
+            return;
+        };
+        for line in text.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            match serde_json::from_str::<MetaDelta>(line) {
+                Ok(delta) => meta.apply_delta(delta),
+                Err(e) => eprintln!("元数据增量行解析失败，已跳过：{e}"),
+            }
+        }
+    }
+
+    fn append_log_line(&self, line: &str) -> Result<(), String> {
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.log_path)
+            .map_err(|e| e.to_string())?;
+        file.write_all(line.as_bytes())
+            .and_then(|_| file.write_all(b"\n"))
+            .and_then(|_| file.flush())
+            .map_err(|e| e.to_string())
+    }
+
+    fn truncate_log(&self) -> Result<(), String> {
+        if self.log_path.exists() {
+            File::create(&self.log_path).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn log_bytes(&self) -> u64 {
+        fs::metadata(&self.log_path).map(|m| m.len()).unwrap_or(0)
     }
 
     /// Save metadata only. Bodies are independent per-article files managed by
     /// `read_body` / `write_body` / `delete_body`, so a read/star click never
-    /// touches article bodies at all.
+    /// touches article bodies at all. Small changes append one delta line;
+    /// large changes compact directly into `data.json`.
     pub fn save(&self, data: &AppData) -> Result<(), String> {
         let _guard = self.write_lock.lock().map_err(|e| e.to_string())?;
-        self.write_meta(data)
+        let next = DataMeta::from_app(data);
+        let mut last = self.last_state.lock().map_err(|e| e.to_string())?;
+        match last.as_ref() {
+            None => {
+                self.write_meta_snapshot(&next)?;
+                self.truncate_log()?;
+                *last = Some(next);
+                Ok(())
+            }
+            Some(current) => {
+                let delta = current.diff(&next);
+                if delta.is_empty() {
+                    return Ok(());
+                }
+                let line = serde_json::to_string(&delta).map_err(|e| e.to_string())?;
+                if line.len() > DELTA_MAX_LINE {
+                    self.write_meta_snapshot(&next)?;
+                    self.truncate_log()?;
+                    *last = Some(next);
+                    return Ok(());
+                }
+                self.append_log_line(&line)?;
+                *last = Some(next);
+                if self.log_bytes() > LOG_COMPACT_BYTES {
+                    if let Some(snapshot) = last.as_ref() {
+                        self.write_meta_snapshot(snapshot)?;
+                        self.truncate_log()?;
+                    }
+                }
+                Ok(())
+            }
+        }
     }
 
     fn body_path(&self, id: &str) -> PathBuf {
         self.bodies_dir.join(body_file_name(id))
     }
 
+    pub fn bodies_dir(&self) -> &Path {
+        &self.bodies_dir
+    }
+
+    /// Remove body files whose article no longer exists in metadata. Called
+    /// once at startup; deletions never touch a live article's body.
+    pub fn cleanup_orphan_bodies_in(
+        bodies_dir: &Path,
+        article_ids: &HashSet<String>,
+        started: std::time::SystemTime,
+    ) -> usize {
+        let alive: HashSet<String> = article_ids.iter().map(|id| body_file_name(id)).collect();
+        let Ok(entries) = fs::read_dir(bodies_dir) else {
+            return 0;
+        };
+        let mut removed = 0;
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.ends_with(".json") || alive.contains(&name) {
+                continue;
+            }
+            // Never delete a file written during this session: the in-memory
+            // `article_ids` snapshot is from startup and would not know about it.
+            let fresh = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|mtime| mtime >= started);
+            if !fresh && fs::remove_file(entry.path()).is_ok() {
+                removed += 1;
+            }
+        }
+        removed
+    }
+
     /// Read one article's bodies on demand.
     pub fn read_body(&self, id: &str) -> Option<ArticleContent> {
-        let file = File::open(self.body_path(id)).ok()?;
+        Self::read_body_in(&self.bodies_dir, id)
+    }
+
+    /// Lock-free body read, usable from a blocking thread once the caller has
+    /// copied `bodies_dir()` out of the store.
+    pub fn read_body_in(dir: &Path, id: &str) -> Option<ArticleContent> {
+        let file = File::open(dir.join(body_file_name(id))).ok()?;
         serde_json::from_reader(BufReader::new(file)).ok()
     }
 
-    /// Atomically write one article's bodies; empty content removes the file.
-    pub fn write_body(&self, id: &str, body: &ArticleContent) -> Result<(), String> {
-        let _guard = self.write_lock.lock().map_err(|e| e.to_string())?;
-        fs::create_dir_all(&self.bodies_dir).map_err(|e| e.to_string())?;
+    fn write_body_inner(&self, id: &str, body: &ArticleContent) -> Result<(), String> {
         let path = self.body_path(id);
         if body.is_empty() {
             if path.exists() {
@@ -299,35 +643,78 @@ impl JsonAppStore {
         atomic_write(&path, |w| serde_json::to_writer(w, body).map_err(Into::into))
     }
 
+    /// Atomically write one article's bodies; empty content removes the file.
+    pub fn write_body(&self, id: &str, body: &ArticleContent) -> Result<(), String> {
+        let _guard = self.write_lock.lock().map_err(|e| e.to_string())?;
+        fs::create_dir_all(&self.bodies_dir).map_err(|e| e.to_string())?;
+        self.write_body_inner(id, body)
+    }
+
+    /// Write a whole sync pass of article bodies under one lock and one
+    /// directory creation instead of taking the lock per article.
+    pub fn write_bodies_batch(&self, bodies: &[(String, ArticleContent)]) -> Result<(), String> {
+        if bodies.is_empty() {
+            return Ok(());
+        }
+        let _guard = self.write_lock.lock().map_err(|e| e.to_string())?;
+        fs::create_dir_all(&self.bodies_dir).map_err(|e| e.to_string())?;
+        for (id, body) in bodies {
+            self.write_body_inner(id, body)?;
+        }
+        Ok(())
+    }
+
     pub fn delete_body(&self, id: &str) {
+        self.delete_bodies_batch(&[id.to_string()]);
+    }
+
+    pub fn delete_bodies_batch(&self, ids: &[String]) {
+        if ids.is_empty() {
+            return;
+        }
         let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let path = self.body_path(id);
-        if path.exists() {
-            let _ = fs::remove_file(path);
+        for id in ids {
+            let path = self.body_path(id);
+            if path.exists() {
+                let _ = fs::remove_file(path);
+            }
         }
     }
 
     /// One-time migration from inline bodies / `content.json` + `content.log`
     /// to per-article body files. Runs once; subsequent startups only read
     /// `data.json` and never touch the old sidecars.
-    fn migrate_legacy_bodies(&self, data: &mut AppData) {
+    fn migrate_legacy_bodies(&self, data: &mut AppData, has_inline_snapshot: bool, legacy_json: &str) {
         let content_path = self.path.parent().unwrap_or(Path::new(".")).join("content.json");
         let content_log_path = self.path.parent().unwrap_or(Path::new(".")).join("content.log");
         let has_legacy_sidecars = content_path.exists() || content_log_path.exists();
-        let has_inline = data
-            .articles
-            .iter()
-            .any(|a| !ArticleContent::from_article(a).is_empty());
+        let has_inline = has_inline_snapshot
+            || data
+                .articles
+                .iter()
+                .any(|a| !ArticleContent::from_article(a).is_empty());
         if !has_legacy_sidecars && !has_inline {
             return;
         }
         let mut legacy = HashMap::new();
+        // Bodies in the old inline `data.json` shape are already dropped by
+        // `DataMeta` parsing, so recover them from the raw snapshot.
+        if has_inline_snapshot {
+            if let Ok(old) = serde_json::from_str::<AppData>(legacy_json) {
+                for article in old.articles {
+                    let body = ArticleContent::from_article(&article);
+                    if !body.is_empty() {
+                        legacy.insert(article.id, body);
+                    }
+                }
+            }
+        }
         if has_legacy_sidecars {
             if let Ok(file) = File::open(&content_path) {
                 if let Ok(parsed) =
                     serde_json::from_reader::<_, LegacyContentFile>(BufReader::new(file))
                 {
-                    legacy = parsed.articles;
+                    legacy.extend(parsed.articles);
                 } else {
                     eprintln!("旧正文数据读取失败，文章将只显示订阅摘要");
                 }
@@ -367,39 +754,9 @@ impl JsonAppStore {
         }
     }
 
-    fn write_meta(&self, data: &AppData) -> Result<(), String> {
-        let view = DataMeta {
-            accounts: &data.accounts,
-            groups: &data.groups,
-            feeds: &data.feeds,
-            articles: data
-                .articles
-                .iter()
-                .map(|a| ArticleMeta {
-                    id: &a.id,
-                    account_id: a.account_id,
-                    feed_id: &a.feed_id,
-                    remote_id: &a.remote_id,
-                    title: &a.title,
-                    author: a.author.as_deref(),
-                    link: a.link.as_deref(),
-                    published: a.published,
-                    is_read: a.is_read,
-                    is_starred: a.is_starred,
-                    is_archived: a.is_archived,
-                    snippet: a.snippet.as_deref(),
-                    thumbnail_url: a.thumbnail_url.as_deref(),
-                })
-                .collect(),
-            settings: &data.settings,
-            pending_marks: &data.pending_marks,
-            pending_subscriptions: &data.pending_subscriptions,
-            pending_feed_edits: &data.pending_feed_edits,
-            pending_unsubscribes: &data.pending_unsubscribes,
-        };
-        atomic_write(&self.path, |w| serde_json::to_writer(w, &view).map_err(Into::into))
+    fn write_meta_snapshot(&self, meta: &DataMeta) -> Result<(), String> {
+        atomic_write(&self.path, |w| serde_json::to_writer(w, meta).map_err(Into::into))
     }
-
 }
 
 /// Deterministic, filesystem-safe filename for an article id, independent of
@@ -421,21 +778,68 @@ fn body_file_name(id: &str) -> String {
     )
 }
 
-fn atomic_write<F>(path: &Path, write: F) -> Result<(), String>
+pub(crate) fn atomic_write<F>(path: &Path, write: F) -> Result<(), String>
 where
     F: FnOnce(&mut BufWriter<File>) -> Result<(), std::io::Error>,
 {
-    let tmp = path.with_extension("tmp");
+    // A unique temp name keeps concurrent writes to the same path isolated
+    // (e.g. two articles downloading the same content-addressed image).
+    static TMP_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let tmp = path.with_extension(format!(
+        "tmp.{}.{}",
+        std::process::id(),
+        TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     {
         let file = File::create(&tmp).map_err(|e| e.to_string())?;
         let mut writer = BufWriter::new(file);
         write(&mut writer).map_err(|e| e.to_string())?;
         writer.flush().map_err(|e| e.to_string())?;
     }
-    if path.exists() {
-        fs::remove_file(path).map_err(|e| e.to_string())?;
+    replace_atomic(&tmp, path)
+}
+
+/// Replace `to` with `from` without ever unlinking `to` first. On Windows
+/// `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` is a single kernel operation, so
+/// a crash or antivirus scan cannot leave the library with no `data.json`.
+#[cfg(windows)]
+fn replace_atomic(from: &Path, to: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MoveFileExW};
+
+    let from_w: Vec<u16> = from
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let to_w: Vec<u16> = to
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut last = String::new();
+    for backoff_ms in [0u64, 10, 30, 60] {
+        if backoff_ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(backoff_ms));
+        }
+        let ok = unsafe {
+            MoveFileExW(from_w.as_ptr(), to_w.as_ptr(), MOVEFILE_REPLACE_EXISTING)
+        };
+        if ok != 0 {
+            return Ok(());
+        }
+        last = std::io::Error::last_os_error().to_string();
     }
-    fs::rename(&tmp, path).map_err(|e| e.to_string())
+    let _ = fs::remove_file(from);
+    Err(format!("原子替换失败：{last}"))
+}
+
+#[cfg(not(windows))]
+fn replace_atomic(from: &Path, to: &Path) -> Result<(), String> {
+    fs::rename(from, to).map_err(|e| {
+        let _ = fs::remove_file(from);
+        e.to_string()
+    })
 }
 
 fn local_account() -> Account {
@@ -901,6 +1305,48 @@ mod tests {
         );
         assert!(!content_path.exists(), "legacy sidecar must be removed");
         assert!(!log_path.exists(), "legacy log must be removed");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn metadata_deltas_append_and_replay_without_rewriting_snapshot() {
+        let dir = std::env::temp_dir().join(format!("ry_store_delta_meta_{}", std::process::id()));
+        let path = dir.join("data.json");
+        let _ = fs::remove_dir_all(&dir);
+        let store = JsonAppStore::new(Some(path.clone()));
+        let mut data = store.load();
+        for i in 0..500 {
+            let mut article = Article::default();
+            article.id = format!("a{i}");
+            article.title = format!("文章 {i}");
+            article.gallery_override = Some(i % 2 == 0);
+            data.articles.push(article);
+        }
+        store.save(&data).unwrap();
+        let baseline = fs::read_to_string(&path).unwrap();
+
+        data.articles[7].is_read = true;
+        data.articles[9].gallery_override = None;
+        store.save(&data).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            baseline,
+            "单篇标记变化不应重写 data.json"
+        );
+        let log = fs::read_to_string(&store.log_path).unwrap();
+        assert!(log.len() < 1200, "增量日志应只包含变更行：{}", log.len());
+
+        let reloaded = JsonAppStore::new(Some(path.clone())).load();
+        assert_eq!(reloaded.articles.len(), 500);
+        assert!(reloaded.articles[7].is_read);
+        assert!(!reloaded.articles[8].is_read);
+        assert_eq!(reloaded.articles[0].gallery_override, Some(true));
+        assert_eq!(reloaded.articles[9].gallery_override, None);
+        assert_eq!(
+            fs::metadata(&store.log_path).unwrap().len(),
+            0,
+            "启动 compact 后增量日志应清空"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

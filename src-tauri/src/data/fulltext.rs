@@ -33,6 +33,12 @@ const SKIP_TAGS: &[&str] = &[
 
 const BLOCK_TAGS: &[&str] = &["article", "main", "div", "section", "td", "body", "figure"];
 
+/// Cap the DOM built from a single page. A 16 MB HTML response of deeply
+/// nested generated markup could otherwise create hundreds of thousands of
+/// `Node` allocations and blow up the scoring walk.
+const MAX_NODES: usize = 20_000;
+const MAX_DEPTH: usize = 128;
+
 const NEGATIVE_HINTS: &[&str] = &[
     "comment", "footer", "header", "nav", "sidebar", "menu", "related", "recommend", "share",
     "advert", "promo", "breadcrumb", "pagination", "widget", "toolbar", "cookie", "popup",
@@ -95,13 +101,14 @@ struct Frame {
     skip: bool,
 }
 
-fn add_text(stack: &mut [Frame], text: &str) {
-    if text.trim().is_empty() {
+fn add_text(stack: &mut [Frame], text: &str, budget: &mut usize) {
+    if *budget == 0 || text.trim().is_empty() {
         return;
     }
     if let Some(frame) = stack.last_mut() {
         if !frame.skip {
             frame.children.push(Node::Text(text.to_string()));
+            *budget -= 1;
         }
     }
 }
@@ -116,12 +123,16 @@ fn parse_tree(html: &str) -> Node {
         skip: false,
     }];
     let mut pos = 0usize;
+    let mut budget = MAX_NODES;
 
     for caps in tag_re().captures_iter(html) {
+        if budget == 0 {
+            break;
+        }
         let whole = caps.get(0).unwrap();
         let start = whole.start();
         if start > pos {
-            add_text(&mut stack, &html[pos..start]);
+            add_text(&mut stack, &html[pos..start], &mut budget);
         }
         pos = whole.end();
         if whole.as_str().starts_with("<!--") {
@@ -168,24 +179,32 @@ fn parse_tree(html: &str) -> Node {
 
         let attrs = parse_attrs(caps.get(3).map(|m| m.as_str()).unwrap_or(""));
         if SKIP_TAGS.contains(&tag.as_str()) {
-            stack.push(Frame {
-                tag,
-                attrs: Vec::new(),
-                children: Vec::new(),
-                skip: true,
-            });
+            if stack.len() < MAX_DEPTH {
+                stack.push(Frame {
+                    tag,
+                    attrs: Vec::new(),
+                    children: Vec::new(),
+                    skip: true,
+                });
+            }
             continue;
         }
         if VOID_TAGS.contains(&tag.as_str()) {
-            if let Some(parent) = stack.last_mut() {
-                if !parent.skip {
-                    parent.children.push(Node::Element {
-                        tag,
-                        attrs,
-                        children: Vec::new(),
-                    });
+            if budget > 0 {
+                if let Some(parent) = stack.last_mut() {
+                    if !parent.skip {
+                        parent.children.push(Node::Element {
+                            tag,
+                            attrs,
+                            children: Vec::new(),
+                        });
+                        budget -= 1;
+                    }
                 }
             }
+            continue;
+        }
+        if stack.len() >= MAX_DEPTH || budget == 0 {
             continue;
         }
         stack.push(Frame {
@@ -196,7 +215,7 @@ fn parse_tree(html: &str) -> Node {
         });
     }
     if pos < html.len() {
-        add_text(&mut stack, &html[pos..]);
+        add_text(&mut stack, &html[pos..], &mut budget);
     }
 
     // Collapse all still-open frames into the root.

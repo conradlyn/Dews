@@ -19,6 +19,12 @@ pub const OPEN_SETTINGS_EVENT: &str = "dews://open-settings";
 /// Event emitted when the tray asks the UI to sync in the background.
 pub const SYNC_EVENT: &str = "dews://sync";
 
+/// Emitted when the window leaves / re-enters the screen. The web layer unloads
+/// the reading iframe while hidden so the WebView does not retain a full
+/// article DOM and its decoded images during long background sessions.
+pub const WINDOW_HIDDEN_EVENT: &str = "dews://window-hidden";
+pub const WINDOW_SHOWN_EVENT: &str = "dews://window-shown";
+
 /// Set once an explicit quit was requested.
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
@@ -32,6 +38,8 @@ fn is_quitting() -> bool {
 
 /// Bring the main window back from the tray or the Dock.
 pub fn show_main<R: Runtime>(app: &AppHandle<R>) {
+    use tauri::Emitter;
+    let _ = app.emit(WINDOW_SHOWN_EVENT, ());
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
@@ -40,6 +48,8 @@ pub fn show_main<R: Runtime>(app: &AppHandle<R>) {
 }
 
 fn hide_main<R: Runtime>(app: &AppHandle<R>) {
+    use tauri::Emitter;
+    let _ = app.emit(WINDOW_HIDDEN_EVENT, ());
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
     }

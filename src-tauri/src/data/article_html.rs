@@ -571,6 +571,17 @@ fn whitespace_re() -> &'static Regex {
 
 fn upgrade_scheme(value: &str) -> String {
     let v = value.trim();
+    // Local content-addressed images are served by the `dews-img` custom
+    // protocol. On Windows that maps to `http://dews-img.localhost/`, so it
+    // must never be upgraded to https — Tauri's protocol handler expects the
+    // plain-http localhost form.
+    if crate::data::images::is_stored_image_url(v) {
+        let key = v.rsplit('/').next().unwrap_or("").split('?').next().unwrap_or("");
+        if crate::data::images::stored_image_path(std::path::Path::new(""), key).is_some() {
+            return crate::data::images::stored_image_url(key);
+        }
+        return v.to_string();
+    }
     if v.starts_with("//") {
         format!("https:{v}")
     } else if v.to_ascii_lowercase().starts_with("http://") {
@@ -1201,6 +1212,20 @@ mod tests {
         // no insecure image URL remains
         assert!(!out.contains("src=\"http://"));
         assert!(!out.contains("src=\"//"));
+    }
+
+    #[test]
+    fn keeps_local_stored_image_urls_unmodified() {
+        let key = "0123456789abcdef0123456789abcdef.png";
+        let url = crate::data::images::stored_image_url(key);
+        let html = format!("<article><img src=\"{url}\" alt=\"local\"></article>");
+        let out = render(Some(&html), Some("https://example.com/post/1"), false, 18, None, ReadingStyle::default());
+        assert!(out.contains(&format!("src=\"{url}\"")), "got: {out}");
+        // Cross-platform body compatibility: a body written on Windows must
+        // render with the current platform's prefix after scheme upgrade.
+        let cross = format!("<article><img src=\"http://dews-img.localhost/{key}\"></article>");
+        let out = render(Some(&cross), None, false, 18, None, ReadingStyle::default());
+        assert!(out.contains(&format!("src=\"{}\"", crate::data::images::stored_image_url(key))), "got: {out}");
     }
 
     #[test]
