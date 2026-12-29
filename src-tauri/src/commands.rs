@@ -692,13 +692,70 @@ pub fn get_article_html(
     Ok(page)
 }
 
-/// Process-wide cache of on-demand image fixes (image URL -> data URL).
+/// Process-wide LRU of on-demand image fixes (image URL -> data URL).
 /// Mirrors ReadYou's ReaderCacheHelper: once an image has been fetched with a
 /// proper Referer, re-opening the article is instant and makes no network call.
-fn image_fix_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
-        std::sync::OnceLock::new();
-    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+/// A single base64 data URL can reach ~10 MB, so the cache is bounded by bytes
+/// (not just entry count) to keep long sessions from growing to gigabytes.
+const IMAGE_FIX_CACHE_MAX_ENTRIES: usize = 256;
+const IMAGE_FIX_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+struct ImageFixCache {
+    /// Most-recently-used first.
+    order: Vec<String>,
+    entries: HashMap<String, (String, usize)>,
+    bytes: usize,
+}
+
+impl ImageFixCache {
+    fn new() -> Self {
+        Self {
+            order: Vec::new(),
+            entries: HashMap::new(),
+            bytes: 0,
+        }
+    }
+
+    fn get(&mut self, url: &str) -> Option<String> {
+        let (data, _) = self.entries.get(url)?;
+        let data = data.clone();
+        self.order.retain(|x| x != url);
+        self.order.insert(0, url.to_string());
+        Some(data)
+    }
+
+    fn insert(&mut self, url: String, data_url: String) {
+        let size = data_url.len();
+        self.remove(&url);
+        if size > IMAGE_FIX_CACHE_MAX_BYTES {
+            return;
+        }
+        self.entries.insert(url.clone(), (data_url, size));
+        self.bytes += size;
+        self.order.insert(0, url);
+        while self.order.len() > IMAGE_FIX_CACHE_MAX_ENTRIES
+            || self.bytes > IMAGE_FIX_CACHE_MAX_BYTES
+        {
+            let Some(oldest) = self.order.pop() else {
+                break;
+            };
+            if let Some((_, bytes)) = self.entries.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(bytes);
+            }
+        }
+    }
+
+    fn remove(&mut self, url: &str) {
+        if let Some((_, bytes)) = self.entries.remove(url) {
+            self.bytes = self.bytes.saturating_sub(bytes);
+            self.order.retain(|x| x != url);
+        }
+    }
+}
+
+fn image_fix_cache() -> &'static Mutex<ImageFixCache> {
+    static CACHE: std::sync::OnceLock<Mutex<ImageFixCache>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(ImageFixCache::new()))
 }
 
 fn browser_image_client() -> Result<reqwest::Client, String> {
@@ -737,9 +794,9 @@ pub async fn fetch_image_data(url: String, referer: Option<String>) -> Result<St
         return Err("不支持的图片地址".to_string());
     }
     // Cache hit: no network, no wait.
-    if let Ok(cache) = image_fix_cache().lock() {
+    if let Ok(mut cache) = image_fix_cache().lock() {
         if let Some(data_url) = cache.get(&normalized) {
-            return Ok(data_url.clone());
+            return Ok(data_url);
         }
     }
     let client = browser_image_client()?;
@@ -751,11 +808,6 @@ pub async fn fetch_image_data(url: String, referer: Option<String>) -> Result<St
         .await
         .ok_or_else(|| "图片下载失败".to_string())?;
     if let Ok(mut cache) = image_fix_cache().lock() {
-        // Bound memory: drop the whole cache past ~256 entries rather than
-        // keeping unbounded data URLs for the lifetime of the process.
-        if cache.len() >= 256 {
-            cache.clear();
-        }
         cache.insert(normalized, data_url.clone());
     }
     Ok(data_url)
@@ -3131,6 +3183,29 @@ pub fn open_external(url: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_fix_cache_evicts_by_bytes_and_recency() {
+        let mut cache = ImageFixCache::new();
+        let chunk = "x".repeat(20 * 1024 * 1024);
+        cache.insert("a".into(), chunk.clone());
+        assert_eq!(cache.bytes, chunk.len());
+        assert_eq!(cache.get("a").as_deref(), Some(chunk.as_str()));
+
+        // Touch "a" so "b" is the oldest once the budget is exceeded.
+        cache.insert("b".into(), chunk.clone());
+        cache.insert("c".into(), chunk.clone());
+        cache.insert("d".into(), chunk.clone());
+        assert!(cache.bytes <= IMAGE_FIX_CACHE_MAX_BYTES);
+        assert!(cache.get("b").is_none(), "oldest entry must be evicted");
+        assert_eq!(cache.get("a").as_deref(), Some(chunk.as_str()));
+        assert_eq!(cache.get("c").as_deref(), Some(chunk.as_str()));
+        assert_eq!(cache.get("d").as_deref(), Some(chunk.as_str()));
+
+        // A single oversized image is never cached.
+        cache.insert("huge".into(), "y".repeat(IMAGE_FIX_CACHE_MAX_BYTES + 1));
+        assert!(cache.get("huge").is_none());
+    }
 
     #[test]
     fn keyword_rules_match_case_insensitively_and_apply_actions() {
