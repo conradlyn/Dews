@@ -245,17 +245,13 @@ function ArticleList({
   // must not remount every row or yank the reader back to the top.
   const scopeKey = `${scope.type}:${"id" in scope ? scope.id : ""}|${settings.filter}|${searchQuery ?? ""}`;
 
+  // Animate the list entrance on scope change. The scroll/window reset lives in
+  // useLayoutEffect below so range is never overwritten with an empty window.
   useEffect(() => {
-    const el = scrollRef.current;
-    if (el) el.scrollTop = 0;
-    setRange({ start: 0, end: 0 });
-    onScrolledChange(false);
     setAnimateIn(true);
-    // Let the rise-in animation finish (0.72s + 9 * 52ms stagger) before
-    // detaching the class so rows mounted later while scrolling stay still.
     const timer = window.setTimeout(() => setAnimateIn(false), 1400);
     return () => window.clearTimeout(timer);
-  }, [scopeKey, onScrolledChange]);
+  }, [scopeKey]);
 
   const feedById = useMemo(
     () => new Map(data.feeds.map((f) => [f.id, f] as const)),
@@ -346,6 +342,19 @@ function ArticleList({
     }
   }, []);
 
+  // On scope/filter/search change, reset scroll to 0 and compute the real
+  // visible window synchronously before paint. Previously a passive effect
+  // called setRange({ start: 0, end: 0 }) after this layout pass, which rendered
+  // zero rows; if no scroll or resize event followed to call updateRange again,
+  // the list stayed blank until the reader scrolled manually.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = 0;
+    rangeRef.current = { start: -1, end: -1 };
+    updateRange(0, el ? el.clientHeight : 0);
+    onScrolledChange(false);
+  }, [scopeKey, updateRange, onScrolledChange]);
+
   // Recompute the window before paint whenever the offsets change (new
   // articles, new measurements, width change) so no blank frame appears.
   useLayoutEffect(() => {
@@ -370,7 +379,7 @@ function ArticleList({
     const nodes = el.querySelectorAll<HTMLElement>(".article-row[data-article-id]");
     if (nodes.length === 0) return;
     const off = offsetsRef.current;
-    const start = rangeRef.current.start;
+    const start = Math.max(0, rangeRef.current.start);
     const scrollTop = el.scrollTop;
     const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
     let changed = false;
@@ -455,14 +464,16 @@ function ArticleList({
     updateRange(el.scrollTop, el.clientHeight);
   };
 
+  const startIdx = Math.min(Math.max(0, range.start), articles.length);
+  const endIdx = Math.min(Math.max(startIdx, range.end), articles.length);
   const visible = useMemo(
-    () => articles.slice(range.start, range.end),
-    [articles, range.start, range.end],
+    () => articles.slice(startIdx, endIdx),
+    [articles, startIdx, endIdx],
   );
-  const topPad = range.start > 0 ? offsets[range.start] : 0;
+  const topPad = startIdx > 0 ? (offsets[startIdx] ?? 0) : 0;
   const bottomPad = Math.max(
     0,
-    (offsets[articles.length] ?? 0) - (range.end > 0 ? offsets[range.end] : 0),
+    (offsets[articles.length] ?? 0) - (endIdx > 0 ? (offsets[endIdx] ?? 0) : 0),
   );
 
   return (
@@ -477,7 +488,7 @@ function ArticleList({
       <div className="scroll" ref={scrollRef} tabIndex={-1} onScroll={onScroll}>
         {topPad > 0 && <div aria-hidden style={{ height: topPad }} />}
         {visible.map((article, i) => {
-          const index = range.start + i;
+          const index = startIdx + i;
           const thumbUrl = secureThumbUrl(article.thumbnail_url);
           const showThumb = thumbPx > 0 && !!thumbUrl && !failedThumbs.has(article.id);
           return (
