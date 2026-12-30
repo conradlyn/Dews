@@ -171,6 +171,19 @@ export default function App() {
   const rafRef = useRef<number | null>(null);
   const [dragging, setDragging] = useState<"feed" | "article" | null>(null);
   const toastTimer = useRef<number | null>(null);
+  // The timers below are owned by refs so a repeated action replaces the
+  // pending one and an unmount clears it, instead of leaving a timer that
+  // fires into a dead component.
+  const syncStateTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+      if (syncStateTimer.current !== null) {
+        window.clearTimeout(syncStateTimer.current);
+      }
+    },
+    [],
+  );
 
   // Keep the native title bar in step with the reading theme. Without this,
   // Windows keeps its own light caption above a dark window and the panes no
@@ -1219,7 +1232,13 @@ export default function App() {
       } finally {
         syncingRef.current = false;
         setBusy(false);
-        window.setTimeout(() => setSyncState(null), 2600);
+        if (syncStateTimer.current !== null) {
+          window.clearTimeout(syncStateTimer.current);
+        }
+        syncStateTimer.current = window.setTimeout(() => {
+          syncStateTimer.current = null;
+          setSyncState(null);
+        }, 2600);
       }
     },
     [notify, refresh, applyFeedSync, activeAccountId, raiseAlert],

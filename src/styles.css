@@ -2241,3 +2241,15 @@ body.dews-window-hidden *::after {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
+
+/* The same reasoning applies to animation: an infinite keyframe (the sync
+   pulse, the loading pulse, the spinning icon) keeps the compositor busy
+   for as long as it runs. A hidden window is invisible, so the frames are
+   wasted work. Pausing them costs nothing visually and gives the background
+   sync the whole machine. `paused` keeps the current frame, so the animation
+   resumes exactly where it stopped when the window comes back. */
+body.dews-window-hidden *,
+body.dews-window-hidden *::before,
+body.dews-window-hidden *::after {
+  animation-play-state: paused !important;
+}
