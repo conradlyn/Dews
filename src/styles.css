@@ -616,14 +616,15 @@ button:hover:not(:disabled) svg { color: var(--icon-hover); }
    actually moves the mouse again; only then show the col-resize affordance. */
 body.splitter-idle .splitter { cursor: default !important; }
 
-/* Sticky header: solid at rest, frosted once the list scrolls so rows are
-   faintly visible passing underneath. backdrop-filter handles the blur; the
-   translucent background lets content show through. */
-/* Two compact rows and no divider below: rows scroll underneath and the
-   glass only appears once the list is actually scrolled. */
+/* Pane header lives outside the scrolling list (a flex sibling above .scroll)
+   so it never forms a sticky layer inside the scroller. It uses the platform UI
+   font at a fixed px size rather than inheriting article_font_family / font-size:
+   font-size transitions forced WKWebView to re-rasterise text on the WebContent
+   main thread every animation frame, and coupled with CoreText metadata cache
+   misses made the collapse animation stutter after long sessions. */
 .pane-head {
-  position: sticky;
-  top: 0;
+  position: relative;
+  flex: 0 0 auto;
   z-index: 5;
   height: var(--head-height);
   padding: 18px 12px 14px;
@@ -631,16 +632,13 @@ body.splitter-idle .splitter { cursor: default !important; }
   flex-direction: column;
   justify-content: center;
   background: var(--pane-bg);
-  /* Keep the blur layer alive while the header is opaque so crossing the
-     scroll threshold only cross-fades background-color instead of creating
-     a backdrop-filter layer on that frame (a common WKWebView hitch). */
-  -webkit-backdrop-filter: blur(14px) saturate(160%);
-  backdrop-filter: blur(14px) saturate(160%);
-  transition: background-color 0.22s ease, height 0.26s cubic-bezier(0.25, 0.8, 0.25, 1),
+  font-family: system-ui, -apple-system, "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
+  font-size: 13px;
+  transition: height 0.26s cubic-bezier(0.25, 0.8, 0.25, 1),
     padding 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 .pane-head.frosted {
-  background: var(--glass-bg);
+  background: var(--pane-bg);
 }
 
 .pane-title {
@@ -648,16 +646,17 @@ body.splitter-idle .splitter { cursor: default !important; }
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1.2;
   margin-bottom: 12px;
   transition: margin-bottom 0.26s cubic-bezier(0.25, 0.8, 0.25, 1),
     gap 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
-/* Scope name reads as the pane's heading, a step above the article rows. */
+/* Scope name reads as the pane's heading, a step above the article rows.
+   Font sizes switch per state without a font-size transition; only box
+   geometry animates between the two rest positions. */
 .pane-title-text {
   font-size: 1.12em;
-  transition: font-size 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 
 .pane-title-label {
@@ -686,14 +685,12 @@ body.splitter-idle .splitter { cursor: default !important; }
   line-height: 1;
   transition: width 0.26s cubic-bezier(0.25, 0.8, 0.25, 1),
     height 0.26s cubic-bezier(0.25, 0.8, 0.25, 1),
-    flex-basis 0.26s cubic-bezier(0.25, 0.8, 0.25, 1),
-    font-size 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
+    flex-basis 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 .pane-title small {
   color: var(--muted);
   font-weight: 400;
   flex: 0 0 auto;
-  transition: font-size 0.26s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 
 .pane-actions {

@@ -372,8 +372,6 @@ function ArticleList({
     const off = offsetsRef.current;
     const start = rangeRef.current.start;
     const scrollTop = el.scrollTop;
-    const head = el.querySelector<HTMLElement>(".pane-head");
-    const headH = head ? head.offsetHeight : 0;
     const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
     let changed = false;
     let deltaAbove = 0;
@@ -386,11 +384,11 @@ function ArticleList({
       if (prev === undefined) {
         heights.set(id, h);
         changed = true;
-        if (off[idx + 1] + headH <= scrollTop + 1) deltaAbove += h - (off[idx + 1] - off[idx]);
+        if (off[idx + 1] <= scrollTop + 1) deltaAbove += h - (off[idx + 1] - off[idx]);
       } else if (Math.abs(prev - h) > 0.5) {
         heights.set(id, h);
         changed = true;
-        if (off[idx + 1] + headH <= scrollTop + 1) deltaAbove += h - prev;
+        if (off[idx + 1] <= scrollTop + 1) deltaAbove += h - prev;
       }
     });
     if (!changed) return;
@@ -426,10 +424,8 @@ function ArticleList({
     // first so it mounts; the double rAF then fine-tunes against the real
     // measured height with the browser's own scrollIntoView.
     const off = offsetsRef.current;
-    const head = el.querySelector<HTMLElement>(".pane-head");
-    const headH = head ? head.offsetHeight : 0;
-    const top = headH + off[index];
-    const bottom = headH + off[index + 1];
+    const top = off[index];
+    const bottom = off[index + 1];
     const viewTop = el.scrollTop;
     const viewBottom = viewTop + el.clientHeight;
     if (top < viewTop - 1 || bottom > viewBottom + 1) {
@@ -477,8 +473,8 @@ function ArticleList({
         fontSize: settings.article_font_size,
       }}
     >
+      {headerSlot}
       <div className="scroll" ref={scrollRef} tabIndex={-1} onScroll={onScroll}>
-        {headerSlot}
         {topPad > 0 && <div aria-hidden style={{ height: topPad }} />}
         {visible.map((article, i) => {
           const index = range.start + i;

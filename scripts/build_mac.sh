@@ -16,9 +16,10 @@ fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUNDLE="$ROOT/src-tauri/target/release/bundle"
 APP="$BUNDLE/macos/Dews.app"
-DMG="$BUNDLE/dmg/Dews_1.7.0_aarch64.dmg"
 
 cd "$ROOT"
+VERSION="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+DMG="$BUNDLE/dmg/Dews_${VERSION}_aarch64.dmg"
 npx tauri build --bundles app
 
 if [[ ! -d "$APP" ]]; then
