@@ -21,6 +21,12 @@ use std::io::{BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+// macOS-only Keychain helpers hash the secret into a 16-hex account name.
+#[cfg(target_os = "macos")]
+use std::collections::hash_map::DefaultHasher;
+#[cfg(target_os = "macos")]
+use std::hash::{Hash, Hasher};
+
 /// A single delta line stays small so startup replay is cheap; bigger changes
 /// (e.g. a sync ingesting hundreds of articles) compact into `data.json`.
 const DELTA_MAX_LINE: usize = 32 * 1024;
