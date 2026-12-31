@@ -998,7 +998,7 @@ pub async fn fetch_image_data(
     let client = browser_image_client()?;
     let ref_header = referer
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "https://localhost/".to_string());
+        .unwrap_or_default();
     let local_url = images::download_image_ref(
         &client,
         &normalized,

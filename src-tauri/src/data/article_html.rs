@@ -538,7 +538,7 @@ fn img_tag_re() -> &'static Regex {
 fn img_attr_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r#"(?i)\b(data-src|data-lazy-src|data-original|data-srcset|data-file|data-url|srcset|src|file|zoomfile)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#).unwrap()
+        Regex::new(r#"(?i)\b(data-src|data-lazy-src|data-original|data-srcset|data-file|data-url|srcset|src|file|zoomfile|referrerpolicy)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#).unwrap()
     })
 }
 
@@ -562,6 +562,23 @@ fn is_blank_placeholder(value: &str) -> bool {
 
 fn is_tracking_pixel(value: &str) -> bool {
     value.starts_with("data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP")
+}
+
+/// Tiny inline `data:` placeholders that WeChat-style editors put in `src`
+/// while the real picture sits in `data-src`. They must never outrank the
+/// lazy URL, otherwise every picture resolves to a 1×1 stub.
+fn is_data_placeholder(value: &str) -> bool {
+    let v = value.trim().to_ascii_lowercase();
+    if !v.starts_with("data:image/") {
+        return false;
+    }
+    is_tracking_pixel(&v)
+        // 1×1 transparent PNG / GIF used as lazy-load stubs.
+        || v.starts_with("data:image/png;base64,ivborw0kggoaaaansuheugaaaaeaaaab")
+        || v.starts_with("data:image/gif;base64,r0lgodlhaqab")
+        // Inline SVG stubs carry no real picture.
+        || v.starts_with("data:image/svg+xml")
+        || v == "data:image/gif;base64,"
 }
 
 fn whitespace_re() -> &'static Regex {
@@ -611,25 +628,22 @@ fn normalize_img_tag(tag: &str) -> String {
             .filter(|v| !v.trim().is_empty())
     };
     // An already-inlined data URL is authoritative: forum `file`/`zoomfile`
-    // attributes must never replace it with a hotlinked remote copy.
+    // attributes must never replace it with a hotlinked remote copy. Tiny
+    // data placeholders are the exception — WeChat ships a 1×1 stub in `src`
+    // and the real picture in `data-src`, so the lazy URL has to win there.
+    let lazy_remote = get(&["data-src", "data-lazy-src", "data-original", "data-url"])
+        .filter(|value| !is_tracking_pixel(value) && !is_blank_placeholder(value) && !is_data_placeholder(value));
     let src = match get(&["src"]) {
         Some(value)
             if value.trim().to_ascii_lowercase().starts_with("data:")
-                && !is_tracking_pixel(&value) =>
+                && !is_data_placeholder(&value) =>
         {
             Some(value)
         }
-        _ => get(&[
-            "data-src",
-            "data-lazy-src",
-            "data-original",
-            "file",
-            "zoomfile",
-            "data-file",
-            "data-url",
-            "src",
-        ])
-        .filter(|value| !is_tracking_pixel(value) && !is_blank_placeholder(value)),
+        _ => lazy_remote.or_else(|| {
+            get(&["file", "zoomfile", "data-file", "data-url", "src"])
+                .filter(|value| !is_tracking_pixel(value) && !is_blank_placeholder(value) && !is_data_placeholder(value))
+        }),
     };
 
     // Rebuild the tag without any src/srcset/lazy attributes, then add back a
@@ -649,10 +663,18 @@ fn normalize_img_tag(tag: &str) -> String {
                 return String::new();
             }
             let insert_at = out.rfind('/').filter(|i| out[*i..].starts_with("/>")).unwrap_or(out.len() - 1);
-            out.insert_str(insert_at, &format!(" src=\"{}\"", upgraded.replace('"', "&quot;")));
+            // Never send a third-party Referer to image hosts: WeChat's
+            // mmbiz.qpic.cn (and many mirror proxies) answer a foreign
+            // Referer with a "hotlinking forbidden" placeholder while a
+            // Referer-less request returns the real picture. Sites that truly
+            // require one still go through the on-error Rust retry.
+            out.insert_str(
+                insert_at,
+                &format!(" src=\"{}\" referrerpolicy=\"no-referrer\"", upgraded.replace('"', "&quot;")),
+            );
             out
         }
-        None if get(&["src"]).is_some_and(|v| is_tracking_pixel(&v)) => String::new(),
+        None if get(&["src"]).is_some_and(|v| is_tracking_pixel(&v) || is_data_placeholder(&v)) => String::new(),
         None => out,
     }
 }
@@ -1015,10 +1037,65 @@ body {{
     )
 }
 
+fn blank_block_res() -> &'static Vec<Regex> {
+    static RES: OnceLock<Vec<Regex>> = OnceLock::new();
+    RES.get_or_init(|| {
+        // Elements whose entire content is whitespace, &nbsp;/&emsp; runs,
+        // zero-width characters or bare <br> tags render as empty lines in
+        // the reading pane. WeChat editors wrap every paragraph in several
+        // <section> layers and pad them with `<p><br></p>` spacers, which is
+        // what produces consecutive blank lines.
+        // Block tags only: inline wrappers are matched inside the blank
+        // content, never stripped on their own (they may carry an indent
+        // that a paragraph relies on).
+        const TAGS: &[&str] = &[
+            "p", "section", "div", "blockquote", "li", "ul", "ol", "figure",
+            "figcaption", "h1", "h2", "h3", "h4", "h5", "h6",
+        ];
+        const INLINE: &[&str] = &["span", "strong", "em", "b", "i", "font"];
+        let inline: String = INLINE
+            .iter()
+            .map(|tag| {
+                format!(
+                    r"<{tag}\b[^>]*>(?:\s|&nbsp;|&#160;|&ensp;|&emsp;|&#8194;|&#8195;|&#12288;|&#8203;|&#8204;|&#8205;|<br\b[^>]*>)*</{tag}>"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("|");
+        let blank = format!(
+            r"(?:\s|&nbsp;|&#160;|&ensp;|&emsp;|&#8194;|&#8195;|&#12288;|&#8203;|&#8204;|&#8205;|<br\b[^>]*>|{inline})*"
+        );
+        TAGS.iter()
+            .filter_map(|tag| Regex::new(&format!(r"(?is)<{tag}\b[^>]*>{blank}</{tag}>")).ok())
+            .collect()
+    })
+}
+
+/// Drop empty blocks and collapse runs of consecutive `<br>` so articles
+/// from WeChat-style editors do not show stacks of blank lines.
+fn collapse_blank_blocks(html: &str) -> String {
+    let mut s = html.to_string();
+    for _ in 0..12 {
+        let before = s.len();
+        for re in blank_block_res() {
+            if re.is_match(&s) {
+                s = re.replace_all(&s, "").into_owned();
+            }
+        }
+        if s.len() == before {
+            break;
+        }
+    }
+    if let Ok(re) = Regex::new(r"(?is)(?:<br\b[^>]*>\s*){2,}") {
+        s = re.replace_all(&s, "<br>").into_owned();
+    }
+    s.trim().to_string()
+}
+
 /// Clean and normalize article HTML once, so layout inspection and rendering
 /// always see the same images and text.
 pub fn prepare_body(html: Option<&str>) -> String {
-    let mut body = clean(html);
+    let mut body = collapse_blank_blocks(&clean(html));
     if body.trim().is_empty() {
         body = "<p style=\"color:#888\">（该文章没有可显示的正文，请打开原文阅读。）</p>".to_string();
     }
@@ -1260,6 +1337,53 @@ mod tests {
         let out = render(Some(inlined), None, false, 18, None, ReadingStyle::default());
         assert!(out.contains("src=\"data:image/jpeg;base64,QUJD\""));
         assert!(!out.contains("static.chiphell.com"));
+    }
+
+    #[test]
+    fn promotes_wechat_lazy_image_over_data_placeholder() {
+        // Real WeChat markup: a 1×1 stub in `src`, the picture in `data-src`,
+        // and a foreign Referer would trigger the anti-hotlink placeholder.
+        let html = r#"<article>
+<img class="rich_pages wxw-img" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==" data-src="https://mmbiz.qpic.cn/mmbiz_jpg/abc/640?wx_fmt=jpeg&amp;from=appmsg" />
+<img src="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22/%3E" data-src="http://mmbiz.qpic.cn/sz_mmbiz_png/def/640?wx_fmt=png">
+</article>"#;
+        let out = render(Some(html), Some("https://weixin.sogou.com/weixin?type=2&amp;query=x"), false, 18, None, ReadingStyle::default());
+        assert!(out.contains("src=\"https://mmbiz.qpic.cn/mmbiz_jpg/abc/640?wx_fmt=jpeg&amp;from=appmsg\""), "got: {out}");
+        assert!(out.contains("src=\"https://mmbiz.qpic.cn/sz_mmbiz_png/def/640?wx_fmt=png\""), "got: {out}");
+        assert!(!out.contains("data:image/png;base64,iVBORw0KGgo"), "placeholder src leaked: {out}");
+        assert!(!out.contains("data:image/svg+xml"), "svg placeholder leaked: {out}");
+        assert!(!out.contains("data-src"));
+        // No third-party Referer may leak to the image CDN.
+        assert!(out.contains("referrerpolicy=\"no-referrer\""));
+    }
+
+    #[test]
+    fn drops_blank_blocks_from_wechat_style_layout() {
+        let html = r#"<article>
+<section><section><p><br></p></section></section>
+<p>第一段正文。</p>
+<p>&nbsp;</p>
+<p><span><br /></span></p>
+<section style="margin:0 8px 16px;"><section><span>　</span></section></section>
+<p>第二段正文。</p>
+<br>
+<br>
+<p><img data-src="https://mmbiz.qpic.cn/mmbiz_jpg/abc/640?wx_fmt=jpeg"></p>
+<p>&emsp;</p>
+<section><section><p><br/></p></section></section>
+<p>第三段正文。</p>
+</article>"#;
+        let body = prepare_body(Some(html));
+        assert!(!body.contains("<p><br"), "empty br paragraph left: {body}");
+        assert!(!body.contains("&nbsp;</p>"), "nbsp paragraph left: {body}");
+        assert!(!body.contains("&emsp;</p>"), "emsp paragraph left: {body}");
+        assert!(!body.contains("<br><br>"), "consecutive br left: {body}");
+        assert!(!body.contains("<br>\n<br>"));
+        // Real paragraphs and the image container survive.
+        assert!(body.contains("<p>第一段正文。</p>"), "got: {body}");
+        assert!(body.contains("<p>第二段正文。</p>"), "got: {body}");
+        assert!(body.contains("<p>第三段正文。</p>"), "got: {body}");
+        assert!(body.contains("mmbiz.qpic.cn/mmbiz_jpg/abc/640"), "got: {body}");
     }
 
     #[test]

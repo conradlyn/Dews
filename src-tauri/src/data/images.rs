@@ -412,6 +412,31 @@ pub async fn download_image_ref(
     download_image_ref_unpermitted(client, url, referer, images_dir).await
 }
 
+/// Ordered Referer candidates for one image host.
+///
+/// WeChat's image CDN answers a foreign Referer (for example a Sogou search
+/// redirect, which is what WeChat-mirror RSS feeds link to) with HTTP 200 and
+/// a "hotlinking forbidden" placeholder picture. It serves the real image to
+/// `mp.weixin.qq.com` or to no Referer at all, so never send the article URL
+/// there.
+fn referer_candidates(url: &str, referer: &str) -> [Option<String>; 2] {
+    let host = Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+        .unwrap_or_default();
+    let wechat = host == "mmbiz.qpic.cn"
+        || host == "mmbiz.qlogo.cn"
+        || host.ends_with(".mmbiz.qpic.cn");
+    if wechat {
+        [Some("https://mp.weixin.qq.com/".to_string()), None]
+    } else {
+        [
+            (!referer.trim().is_empty()).then(|| referer.to_string()),
+            None,
+        ]
+    }
+}
+
 /// Same as `download_image_ref` for callers that already hold a permit.
 async fn download_image_ref_unpermitted(
     client: &reqwest::Client,
@@ -420,22 +445,21 @@ async fn download_image_ref_unpermitted(
     images_dir: &std::path::Path,
 ) -> Option<String> {
     let inflight = global_inflight_bytes();
-    if let Some(found) = fetch_image_bytes(client, url, Some(referer), inflight)
-        .await
-        .and_then(|pair| save_image(images_dir, pair))
-    {
-        return Some(found);
+    let mut candidates = referer_candidates(url, referer);
+    for (index, candidate) in candidates.iter_mut().enumerate() {
+        let attempt = fetch_image_bytes(client, url, candidate.as_deref(), inflight);
+        let result = if index == 0 {
+            attempt.await
+        } else {
+            // Some image hosts reject a third-party Referer (or require no
+            // Referer at all) even though they allow direct hotlinking.
+            tokio::time::timeout(FALLBACK_TIMEOUT, attempt).await.ok().flatten()
+        };
+        if let Some(found) = result.and_then(|pair| save_image(images_dir, pair)) {
+            return Some(found);
+        }
     }
-    // Some image hosts reject a third-party Referer (or require no Referer at
-    // all) even though they allow direct hotlinking. Retry once without it.
-    tokio::time::timeout(
-        FALLBACK_TIMEOUT,
-        fetch_image_bytes(client, url, None, inflight),
-    )
-    .await
-    .ok()
-    .flatten()
-    .and_then(|pair| save_image(images_dir, pair))
+    None
 }
 
 fn save_image(dir: &Path, (bytes, mime): (Vec<u8>, String)) -> Option<String> {
@@ -514,6 +538,24 @@ pub async fn embed_images(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wechat_images_use_mp_referer_or_none() {
+        let mm = "https://mmbiz.qpic.cn/mmbiz_jpg/abc/640?wx_fmt=jpeg";
+        assert_eq!(
+            referer_candidates(mm, "https://weixin.sogou.com/weixin?type=2"),
+            [Some("https://mp.weixin.qq.com/".to_string()), None]
+        );
+        assert_eq!(
+            referer_candidates("https://example.com/a.jpg", "https://example.com/post/1"),
+            [Some("https://example.com/post/1".to_string()), None]
+        );
+        // Missing article Referer must never become a bogus localhost header.
+        assert_eq!(
+            referer_candidates("https://example.com/a.jpg", ""),
+            [None, None]
+        );
+    }
 
     #[test]
     fn picks_lazy_src_and_resolves_relative_url() {
